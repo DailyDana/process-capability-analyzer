@@ -31,7 +31,7 @@ import streamlit as st
 from app.charts import render as chart_render
 from app.interpret.thresholds import InterpretationThresholds
 from app.reporting import csv_report, excel_report, pdf_report
-from app.reporting.bundle import AnalysisBundle, ExportMeta, MethodologyInfo
+from app.reporting.bundle import ExportMeta
 from app.services.analysis import (
     AnalysisRequest,
     ChartKind,
@@ -39,6 +39,7 @@ from app.services.analysis import (
     run_analysis,
 )
 from app.services.data_loader import clean_column, load_table
+from app.services.reporting import bundle_from_outcome
 from app.explain.derivations import capability_derivations
 from app.spc.phases import FrozenLimits
 from app.spc.rules import RuleSet
@@ -941,31 +942,13 @@ else:
         source_file=st.session_state.source_name or None,
         notes=description or None,
     )
-    bundle = AnalysisBundle.from_evaluations(
+    bundle = bundle_from_outcome(
+        outcome,
         meta=meta,
-        capability=outcome.capability,
-        interpretation=outcome.interpretation,
-        descriptive=outcome.descriptive,
-        measurements=list(values),
-        measurement_indices=list(cleaning.used_indices),
-        evaluations=[outcome.location_eval, outcome.dispersion_eval],
-        methodology=MethodologyInfo(
-            data_regime=(
-                outcome.data_regime.value if outcome.data_regime else None
-            ),
-            chart_type=chart_label.split()[0],
-            subgroup_size=outcome.subgroup_size,
-            n_subgroups=outcome.n_subgroups,
-            within_estimator=outcome.within_estimator_used,
-            rule_set=rule_set.value,
-            n_input_rows=cleaning.report.n_input,
-            n_used=outcome.n_used,
-            n_excluded=cleaning.report.n_dropped,
-            exclusion_notes=tuple(
-                f"Row {r.original_index}: {r.reason}" for r in cleaning.excluded
-            ),
-            control_limits=outcome.phase.describe() if outcome.phase else None,
-        ),
+        values=values,
+        cleaning=cleaning,
+        chart_kind=chart_kind,
+        rule_set=rule_set,
     )
     e1, e2, e3 = st.columns(3)
     e1.download_button(

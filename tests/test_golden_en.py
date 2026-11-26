@@ -30,6 +30,7 @@ import pytest
 from pypdf import PdfReader
 
 from app.reporting import pdf_report
+from app.services.analysis import run_analysis
 from tests.golden_scenarios import (
     CHARACTERISTIC,
     GENERATED_LABEL,
@@ -39,6 +40,7 @@ from tests.golden_scenarios import (
     pdf_bytes,
     pdf_text,
     run_scenario,
+    scenario,
     story_text,
 )
 
@@ -100,7 +102,8 @@ def interpretation_snapshot(name: str) -> dict:
 
 def pdf_snapshot(name: str) -> list[str]:
     """PDF story of one scenario (generation time already masked), one item per line."""
-    return story_text(run_scenario(name), SCENARIOS[name](), lang="en")
+    request, cleaning = scenario(name)
+    return story_text(run_analysis(request), request, cleaning=cleaning, lang="en")
 
 
 def _dump(path: Path, data: dict) -> None:
@@ -216,9 +219,10 @@ class TestStoryClock:
         golden = _load(PDF_FILE)[name]
         with mock.patch.object(pdf_report, "datetime", _fake_clock(year, minute)):
             # The patched clock really is what the report prints (checked on the PDF text).
-            outcome, request = run_scenario(name), SCENARIOS[name]()
-            assert f"{year}-06-01 03:{minute:02d} UTC" in pdf_text(outcome, request)
-            assert story_text(outcome, request) == golden
+            request, cleaning = scenario(name)
+            outcome = run_analysis(request)
+            assert f"{year}-06-01 03:{minute:02d} UTC" in pdf_text(outcome, request, cleaning=cleaning)
+            assert story_text(outcome, request, cleaning=cleaning) == golden
 
     def test_only_the_generated_row_is_masked(self) -> None:
         name = PDF_SCENARIOS[0]
@@ -240,7 +244,8 @@ class TestExcludedRows:
         assert [i for i in range(64) if i not in request.original_indices] == [3, 17, 18, 41]
 
     def test_story_has_the_excluded_observations_section(self) -> None:
-        lines = story_text(run_scenario("excluded_rows"), SCENARIOS["excluded_rows"]())
+        request, cleaning = scenario("excluded_rows")
+        lines = story_text(run_analysis(request), request, cleaning=cleaning)
         assert "Input rows | 64" in lines
         assert "Observations excluded | 4" in lines
         start = lines.index("Excluded observations")
@@ -270,9 +275,10 @@ class TestStoryText:
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize("name", PDF_SCENARIOS)
 def test_pdf_opens_and_carries_the_characteristic(name: str) -> None:
-    outcome, request = run_scenario(name), SCENARIOS[name]()
-    reader = PdfReader(io.BytesIO(pdf_bytes(outcome, request)))
+    request, cleaning = scenario(name)
+    outcome = run_analysis(request)
+    reader = PdfReader(io.BytesIO(pdf_bytes(outcome, request, cleaning=cleaning)))
     assert len(reader.pages) >= 5
-    text = pdf_text(outcome, request)
+    text = pdf_text(outcome, request, cleaning=cleaning)
     assert CHARACTERISTIC in text
     assert chr(10) not in text and "  " not in text
