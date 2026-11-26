@@ -1,6 +1,6 @@
 {
   "process_stable": {
-    "headline": "Process stable; Cpk = 2.13 (excellent) on the evaluated data.",
+    "headline": "Process stable; Cpk = 1.75 (excellent) on the evaluated data.",
     "conclusions": [
       [
         "process_stable",
@@ -8,19 +8,19 @@
       ],
       [
         "capability_excellent",
-        "Cpk = 2.13 is at or above 1.67: the process meets the specification with substantial margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
+        "Cpk = 1.75 is at or above 1.67: the process meets the specification with substantial margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
       ],
       [
         "performance_excellent",
-        "Ppk = 2.09 is at or above 1.67: the process meets the specification with substantial margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
+        "Ppk = 1.78 is at or above 1.67: the process meets the specification with substantial margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
       ],
       [
         "well_centered",
-        "Cpk (2.13) is close to Cp (2.15); the process is reasonably centred within the specification."
+        "Cpk (1.75) is close to Cp (1.81); the process is reasonably centred within the specification."
       ],
       [
         "within_overall_consistent",
-        "Short-term Cpk (2.13) and long-term Ppk (2.09) are close, indicating consistent behaviour with little between-subgroup drift over the study period."
+        "Short-term Cpk (1.75) and long-term Ppk (1.78) are close, indicating consistent behaviour with little between-subgroup drift over the study period."
       ],
       [
         "few_subgroups",
@@ -28,7 +28,7 @@
       ],
       [
         "cpk_confidence_interval",
-        "The approximate 95% confidence interval for Cpk is [1.73, 2.52]. This is a large-sample normal approximation, not an exact interval, and its assumptions (normality, stability) must hold for it to be valid."
+        "The approximate 95% confidence interval for Cpk is [1.42, 2.08]. This is a large-sample normal approximation, not an exact interval, and its assumptions (normality, stability) must hold for it to be valid."
       ]
     ],
     "recommendations": [
@@ -51,19 +51,19 @@
       ],
       [
         "capability_capable",
-        "Cpk = 1.52 is in the capable band [1.33, 1.67): the process meets the specification with reasonable margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
+        "Cpk = 1.37 is in the capable band [1.33, 1.67): the process meets the specification with reasonable margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
       ],
       [
         "performance_marginal",
-        "Ppk = 1.08 is in the marginal band [1, 1.33): barely adequate, with little safety margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
+        "Ppk = 1.04 is in the marginal band [1, 1.33): barely adequate, with little safety margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
       ],
       [
         "well_centered",
-        "Cpk (1.52) is close to Cp (1.58); the process is reasonably centred within the specification."
+        "Cpk (1.37) is close to Cp (1.37); the process is reasonably centred within the specification."
       ],
       [
         "long_term_drift",
-        "Overall performance Ppk (1.08) is materially worse than short-term capability Cpk (1.52) — a 29% gap. Within-subgroup variation is smaller than the total variation, which is the signature of between-subgroup drift or shifts over the study period."
+        "Overall performance Ppk (1.04) is materially worse than short-term capability Cpk (1.37) — a 24% gap. Within-subgroup variation is smaller than the total variation, which is the signature of between-subgroup drift or shifts over the study period."
       ],
       [
         "few_subgroups",
@@ -75,7 +75,7 @@
       ],
       [
         "cpk_confidence_interval",
-        "The approximate 95% confidence interval for Cpk is [1.23, 1.8]. This is a large-sample normal approximation, not an exact interval, and its assumptions (normality, stability) must hold for it to be valid."
+        "The approximate 95% confidence interval for Cpk is [1.11, 1.63]. This is a large-sample normal approximation, not an exact interval, and its assumptions (normality, stability) must hold for it to be valid."
       ],
       [
         "rule_violations_detail",
@@ -104,90 +104,80 @@
     ]
   },
   "off_center": {
-    "headline": "Process is statistically UNSTABLE; capability indices are retained but are not reliable evidence of future performance until the process is brought into control.",
+    "headline": "Process stable; Cpk = 0.779 (inadequate) on the evaluated data.",
     "conclusions": [
       [
-        "process_unstable",
-        "The process is statistically UNSTABLE: SPC control rules (N5) detected out-of-control signals. Capability and performance indices must NOT be interpreted as reliable evidence of future process performance while the process is out of control. The numeric indices are retained below but are not trustworthy until the process is stabilized."
+        "process_stable",
+        "The process shows no SPC control-rule violations on the evaluated chart(s); it is statistically stable, so capability indices can be interpreted as evidence of process behaviour."
       ],
       [
         "capability_inadequate",
-        "Cpk = 0.843 is below 1: the process does not meet the specification with adequate margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
+        "Cpk = 0.779 is below 1: the process does not meet the specification with adequate margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
       ],
       [
         "performance_inadequate",
-        "Ppk = 0.805 is below 1: the process does not meet the specification with adequate margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
+        "Ppk = 0.796 is below 1: the process does not meet the specification with adequate margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
       ],
       [
         "off_center",
-        "Cpk (0.843) is materially below Cp (1.89) — a 55% shortfall — which indicates the process mean is off-centre within the specification, not that the process is inherently too variable."
+        "Cpk (0.779) is materially below Cp (1.74) — a 55% shortfall — which indicates the process mean is off-centre within the specification, not that the process is inherently too variable."
       ],
       [
         "within_overall_consistent",
-        "Short-term Cpk (0.843) and long-term Ppk (0.805) are close, indicating consistent behaviour with little between-subgroup drift over the study period."
+        "Short-term Cpk (0.779) and long-term Ppk (0.796) are close, indicating consistent behaviour with little between-subgroup drift over the study period."
       ],
       [
         "cpk_confidence_interval",
-        "The approximate 95% confidence interval for Cpk is [0.709, 0.977]. This is a large-sample normal approximation, not an exact interval, and its assumptions (normality, stability) must hold for it to be valid."
-      ],
-      [
-        "rule_violations_detail",
-        "SPC control-rule violations were detected: N5 (1 violation(s) total)."
+        "The approximate 95% confidence interval for Cpk is [0.652, 0.906]. This is a large-sample normal approximation, not an exact interval, and its assumptions (normality, stability) must hold for it to be valid."
       ]
     ],
     "recommendations": [
-      [
-        "rec_investigate_stability",
-        "Investigate and eliminate the assignable (special) causes behind the SPC signals before optimizing or quoting capability. Stabilize the process first, then re-assess capability on in-control data."
-      ],
       [
         "rec_investigate_centering",
         "The potential capability (Cp) is adequate but is not being realized because the process is off-centre. Investigate the process aim and consider shifting the process mean toward the specification nominal to recover capability."
       ]
     ],
     "outcome_warnings": [],
-    "capability_warnings": [
-      "The process is statistically UNSTABLE: SPC control rules detected out-of-control signals (location chart: N5). Capability/performance indices assume a stable, predictable process, so these numbers do NOT establish that the process is capable — a high Cpk on an unstable process is not trustworthy. The indices are reported unchanged; investigate and remove the special causes, then re-assess capability."
-    ]
+    "capability_warnings": []
   },
   "excessive_variation": {
     "headline": "Process is statistically UNSTABLE; capability indices are retained but are not reliable evidence of future performance until the process is brought into control.",
     "conclusions": [
       [
         "process_unstable",
-        "The process is statistically UNSTABLE: SPC control rules (N1) detected out-of-control signals. Capability and performance indices must NOT be interpreted as reliable evidence of future process performance while the process is out of control. The numeric indices are retained below but are not trustworthy until the process is stabilized."
+        "The process is statistically UNSTABLE: SPC control rules (N1, N4) detected out-of-control signals. Capability and performance indices must NOT be interpreted as reliable evidence of future process performance while the process is out of control. The numeric indices are retained below but are not trustworthy until the process is stabilized."
       ],
       [
         "capability_inadequate",
-        "Cpk = 0.802 is below 1: the process does not meet the specification with adequate margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
+        "Cpk = 0.604 is below 1: the process does not meet the specification with adequate margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
       ],
       [
         "performance_inadequate",
-        "Ppk = 0.711 is below 1: the process does not meet the specification with adequate margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
+        "Ppk = 0.588 is below 1: the process does not meet the specification with adequate margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
       ],
       [
         "well_centered",
-        "Cpk (0.802) is close to Cp (0.82); the process is reasonably centred within the specification."
+        "Cpk (0.604) is close to Cp (0.651); the process is reasonably centred within the specification."
       ],
       [
         "excessive_variation",
-        "Both Cp (0.82) and Cpk (0.802) are below 1. Even perfectly centred, the process spread is too wide for the specification: the limiting factor is process variation (or a tight tolerance), not centring."
+        "Both Cp (0.651) and Cpk (0.604) are below 1. Even perfectly centred, the process spread is too wide for the specification: the limiting factor is process variation (or a tight tolerance), not centring."
       ],
       [
-        "long_term_drift",
-        "Overall performance Ppk (0.711) is materially worse than short-term capability Cpk (0.802) — a 11% gap. Within-subgroup variation is smaller than the total variation, which is the signature of between-subgroup drift or shifts over the study period."
+        "within_overall_consistent",
+        "Short-term Cpk (0.604) and long-term Ppk (0.588) are close, indicating consistent behaviour with little between-subgroup drift over the study period."
       ],
       [
         "spec_margin_tight",
-        "The specification width (2) is narrower than the process's natural 6-sigma band (2.44); the tolerance is tight relative to the current process spread."
+        "The specification width (2) is narrower than the process's natural 6-sigma band (3.07); the tolerance is tight relative to the current process spread."
       ],
       [
         "cpk_confidence_interval",
-        "The approximate 95% confidence interval for Cpk is [0.673, 0.932]. This is a large-sample normal approximation, not an exact interval, and its assumptions (normality, stability) must hold for it to be valid."
+        "The approximate 95% confidence interval for Cpk is [0.498, 0.711]. This is a large-sample normal approximation, not an exact interval, and its assumptions (normality, stability) must hold for it to be valid."
       ],
       [
         "rule_violations_detail",
-        "SPC control-rule violations were detected: N1 (1 violation(s) total)."
+        "SPC control-rule violations were detected: N1, N4 (3 violation(s) total)."
       ]
     ],
     "recommendations": [
@@ -202,15 +192,11 @@
       [
         "rec_review_specification",
         "If the process variation reflects the true capability of the equipment, evaluate whether the specification width is appropriate for the process — an unachievably tight tolerance is a design/tolerancing issue, not a process defect."
-      ],
-      [
-        "rec_investigate_drift",
-        "The short-term process is tighter than its long-term behaviour. Investigate sources of between-subgroup variation: tool wear and setup drift, batch-to-batch material differences, and machine/operator/shift or environmental (temperature/humidity) effects over time."
       ]
     ],
     "outcome_warnings": [],
     "capability_warnings": [
-      "The process is statistically UNSTABLE: SPC control rules detected out-of-control signals (location chart: N1). Capability/performance indices assume a stable, predictable process, so these numbers do NOT establish that the process is capable — a high Cpk on an unstable process is not trustworthy. The indices are reported unchanged; investigate and remove the special causes, then re-assess capability."
+      "The process is statistically UNSTABLE: SPC control rules detected out-of-control signals (location chart: N1, N4; dispersion chart: N1). Capability/performance indices assume a stable, predictable process, so these numbers do NOT establish that the process is capable — a high Cpk on an unstable process is not trustworthy. The indices are reported unchanged; investigate and remove the special causes, then re-assess capability."
     ]
   },
   "long_term_drift": {
@@ -218,23 +204,23 @@
     "conclusions": [
       [
         "process_unstable",
-        "The process is statistically UNSTABLE: SPC control rules (N1, N2, N3, N5, N6) detected out-of-control signals. Capability and performance indices must NOT be interpreted as reliable evidence of future process performance while the process is out of control. The numeric indices are retained below but are not trustworthy until the process is stabilized."
+        "The process is statistically UNSTABLE: SPC control rules (N1, N2, N3, N5, N6, N8) detected out-of-control signals. Capability and performance indices must NOT be interpreted as reliable evidence of future process performance while the process is out of control. The numeric indices are retained below but are not trustworthy until the process is stabilized."
       ],
       [
         "capability_excellent",
-        "Cpk = 6.9 is at or above 1.67: the process meets the specification with substantial margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
+        "Cpk = 6.81 is at or above 1.67: the process meets the specification with substantial margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
       ],
       [
         "performance_marginal",
-        "Ppk = 1.21 is in the marginal band [1, 1.33): barely adequate, with little safety margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
+        "Ppk = 1.23 is in the marginal band [1, 1.33): barely adequate, with little safety margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
       ],
       [
         "well_centered",
-        "Cpk (6.9) is close to Cp (7.1); the process is reasonably centred within the specification."
+        "Cpk (6.81) is close to Cp (7.04); the process is reasonably centred within the specification."
       ],
       [
         "long_term_drift",
-        "Overall performance Ppk (1.21) is materially worse than short-term capability Cpk (6.9) — a 82% gap. Within-subgroup variation is smaller than the total variation, which is the signature of between-subgroup drift or shifts over the study period."
+        "Overall performance Ppk (1.23) is materially worse than short-term capability Cpk (6.81) — a 82% gap. Within-subgroup variation is smaller than the total variation, which is the signature of between-subgroup drift or shifts over the study period."
       ],
       [
         "non_normal",
@@ -242,11 +228,11 @@
       ],
       [
         "cpk_confidence_interval",
-        "The approximate 95% confidence interval for Cpk is [6.12, 7.69]. This is a large-sample normal approximation, not an exact interval, and its assumptions (normality, stability) must hold for it to be valid."
+        "The approximate 95% confidence interval for Cpk is [6.03, 7.58]. This is a large-sample normal approximation, not an exact interval, and its assumptions (normality, stability) must hold for it to be valid."
       ],
       [
         "rule_violations_detail",
-        "SPC control-rule violations were detected: N1, N2, N3, N5, N6 (35 violation(s) total)."
+        "SPC control-rule violations were detected: N1, N2, N3, N5, N6, N8 (36 violation(s) total)."
       ]
     ],
     "recommendations": [
@@ -266,15 +252,15 @@
     "outcome_warnings": [],
     "capability_warnings": [
       "Normality is rejected. Cp/Cpk/Pp/Ppk-to-PPM translation and the Cpk confidence interval assume a normal distribution; their probability interpretation is unreliable here. Use the 'Capability, non-normal' page (percentile method on a fitted distribution, or Box-Cox) for Pp/Ppk and PPM that do not assume normality.",
-      "The process is statistically UNSTABLE: SPC control rules detected out-of-control signals (location chart: N1, N2, N3, N5, N6). Capability/performance indices assume a stable, predictable process, so these numbers do NOT establish that the process is capable — a high Cpk on an unstable process is not trustworthy. The indices are reported unchanged; investigate and remove the special causes, then re-assess capability."
+      "The process is statistically UNSTABLE: SPC control rules detected out-of-control signals (location chart: N1, N2, N3, N5, N6, N8). Capability/performance indices assume a stable, predictable process, so these numbers do NOT establish that the process is capable — a high Cpk on an unstable process is not trustworthy. The indices are reported unchanged; investigate and remove the special causes, then re-assess capability."
     ]
   },
   "one_sided_spec": {
-    "headline": "Process stable; Cpk = 1.72 (excellent) on the evaluated data.",
+    "headline": "Process is statistically UNSTABLE; capability indices are retained but are not reliable evidence of future performance until the process is brought into control.",
     "conclusions": [
       [
-        "process_stable",
-        "The process shows no SPC control-rule violations on the evaluated chart(s); it is statistically stable, so capability indices can be interpreted as evidence of process behaviour."
+        "process_unstable",
+        "The process is statistically UNSTABLE: SPC control rules (N1) detected out-of-control signals. Capability and performance indices must NOT be interpreted as reliable evidence of future process performance while the process is out of control. The numeric indices are retained below but are not trustworthy until the process is stabilized."
       ],
       [
         "one_sided_spec",
@@ -282,15 +268,15 @@
       ],
       [
         "capability_excellent",
-        "Cpk = 1.72 is at or above 1.67: the process meets the specification with substantial margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
+        "Cpk = 1.88 is at or above 1.67: the process meets the specification with substantial margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
       ],
       [
         "performance_excellent",
-        "Ppk = 1.69 is at or above 1.67: the process meets the specification with substantial margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
+        "Ppk = 1.74 is at or above 1.67: the process meets the specification with substantial margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
       ],
       [
         "within_overall_consistent",
-        "Short-term Cpk (1.72) and long-term Ppk (1.69) are close, indicating consistent behaviour with little between-subgroup drift over the study period."
+        "Short-term Cpk (1.88) and long-term Ppk (1.74) are close, indicating consistent behaviour with little between-subgroup drift over the study period."
       ],
       [
         "few_subgroups",
@@ -298,22 +284,27 @@
       ],
       [
         "cpk_confidence_interval",
-        "The approximate 95% confidence interval for Cpk is [1.4, 2.04]. This is a large-sample normal approximation, not an exact interval, and its assumptions (normality, stability) must hold for it to be valid."
+        "The approximate 95% confidence interval for Cpk is [1.53, 2.23]. This is a large-sample normal approximation, not an exact interval, and its assumptions (normality, stability) must hold for it to be valid."
+      ],
+      [
+        "rule_violations_detail",
+        "SPC control-rule violations were detected: N1 (1 violation(s) total)."
       ]
     ],
     "recommendations": [
       [
-        "rec_maintain",
-        "The process is stable and capable. Maintain current controls and continue SPC monitoring to detect any future shift or drift early."
+        "rec_investigate_stability",
+        "Investigate and eliminate the assignable (special) causes behind the SPC signals before optimizing or quoting capability. Stabilize the process first, then re-assess capability on in-control data."
       ]
     ],
     "outcome_warnings": [],
     "capability_warnings": [
-      "Only 12 subgroups (< 20). Too few rational subgroups to trust the within-subgroup sigma estimate or the stability picture."
+      "Only 12 subgroups (< 20). Too few rational subgroups to trust the within-subgroup sigma estimate or the stability picture.",
+      "The process is statistically UNSTABLE: SPC control rules detected out-of-control signals (location chart: N1). Capability/performance indices assume a stable, predictable process, so these numbers do NOT establish that the process is capable — a high Cpk on an unstable process is not trustworthy. The indices are reported unchanged; investigate and remove the special causes, then re-assess capability."
     ]
   },
   "one_sided_lsl": {
-    "headline": "Process stable; Cpk = 1.57 (capable) on the evaluated data.",
+    "headline": "Process stable; Cpk = 1.54 (capable) on the evaluated data.",
     "conclusions": [
       [
         "process_stable",
@@ -325,15 +316,15 @@
       ],
       [
         "capability_capable",
-        "Cpk = 1.57 is in the capable band [1.33, 1.67): the process meets the specification with reasonable margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
+        "Cpk = 1.54 is in the capable band [1.33, 1.67): the process meets the specification with reasonable margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
       ],
       [
         "performance_capable",
-        "Ppk = 1.43 is in the capable band [1.33, 1.67): the process meets the specification with reasonable margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
+        "Ppk = 1.65 is in the capable band [1.33, 1.67): the process meets the specification with reasonable margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
       ],
       [
         "within_overall_consistent",
-        "Short-term Cpk (1.57) and long-term Ppk (1.43) are close, indicating consistent behaviour with little between-subgroup drift over the study period."
+        "Short-term Cpk (1.54) and long-term Ppk (1.65) are close, indicating consistent behaviour with little between-subgroup drift over the study period."
       ],
       [
         "few_subgroups",
@@ -341,7 +332,7 @@
       ],
       [
         "cpk_confidence_interval",
-        "The approximate 95% confidence interval for Cpk is [1.28, 1.87]. This is a large-sample normal approximation, not an exact interval, and its assumptions (normality, stability) must hold for it to be valid."
+        "The approximate 95% confidence interval for Cpk is [1.25, 1.83]. This is a large-sample normal approximation, not an exact interval, and its assumptions (normality, stability) must hold for it to be valid."
       ]
     ],
     "recommendations": [
@@ -384,50 +375,59 @@
     ]
   },
   "small_sample": {
-    "headline": "Process stable; Cpk = 1.59 (capable) on the evaluated data.",
+    "headline": "Process stable; Cpk = 2.09 (excellent) on the evaluated data.",
     "conclusions": [
       [
         "process_stable",
         "The process shows no SPC control-rule violations on the evaluated chart(s); it is statistically stable, so capability indices can be interpreted as evidence of process behaviour."
       ],
       [
-        "capability_capable",
-        "Cpk = 1.59 is in the capable band [1.33, 1.67): the process meets the specification with reasonable margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
+        "capability_excellent",
+        "Cpk = 2.09 is at or above 1.67: the process meets the specification with substantial margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
       ],
       [
         "performance_excellent",
-        "Ppk = 1.95 is at or above 1.67: the process meets the specification with substantial margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
+        "Ppk = 2.01 is at or above 1.67: the process meets the specification with substantial margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
       ],
       [
         "well_centered",
-        "Cpk (1.59) is close to Cp (1.71); the process is reasonably centred within the specification."
+        "Cpk (2.09) is close to Cp (2.17); the process is reasonably centred within the specification."
       ],
       [
         "within_overall_consistent",
-        "Short-term Cpk (1.59) and long-term Ppk (1.95) are close, indicating consistent behaviour with little between-subgroup drift over the study period."
+        "Short-term Cpk (2.09) and long-term Ppk (2.01) are close, indicating consistent behaviour with little between-subgroup drift over the study period."
       ],
       [
         "small_sample",
         "Only 15 observations were used (< 30). Capability indices computed from small samples have wide confidence intervals and can be misleading."
       ],
       [
+        "non_normal",
+        "The normality test rejects the assumption of a normal distribution. Cp/Cpk/Pp/Ppk and their PPM/sigma-level translations assume normality, so their probability interpretation is unreliable for these data."
+      ],
+      [
         "cpk_confidence_interval",
-        "The approximate 95% confidence interval for Cpk is [0.975, 2.2]. This is a large-sample normal approximation, not an exact interval, and its assumptions (normality, stability) must hold for it to be valid."
+        "The approximate 95% confidence interval for Cpk is [1.3, 2.89]. This is a large-sample normal approximation, not an exact interval, and its assumptions (normality, stability) must hold for it to be valid."
       ]
     ],
     "recommendations": [
       [
         "rec_collect_more_data",
         "Collect additional rational subgroups before drawing firm capability conclusions; a larger, representative sample will narrow the capability confidence interval."
+      ],
+      [
+        "rec_check_distribution",
+        "Investigate the distributional behaviour before relying on normal-theory capability: check for mixtures, skew, or boundedness, and consider a distribution-appropriate capability method or a validated transformation."
       ]
     ],
     "outcome_warnings": [],
     "capability_warnings": [
-      "Only 15 observations (< 30). Capability indices have wide sampling variability at this sample size; treat them as indicative, not definitive."
+      "Only 15 observations (< 30). Capability indices have wide sampling variability at this sample size; treat them as indicative, not definitive.",
+      "Normality is rejected. Cp/Cpk/Pp/Ppk-to-PPM translation and the Cpk confidence interval assume a normal distribution; their probability interpretation is unreliable here. Use the 'Capability, non-normal' page (percentile method on a fitted distribution, or Box-Cox) for Pp/Ppk and PPM that do not assume normality."
     ]
   },
   "few_subgroups": {
-    "headline": "Process stable; Cpk = 1.5 (capable) on the evaluated data.",
+    "headline": "Process stable; Cpk = 1.62 (capable) on the evaluated data.",
     "conclusions": [
       [
         "process_stable",
@@ -435,19 +435,19 @@
       ],
       [
         "capability_capable",
-        "Cpk = 1.5 is in the capable band [1.33, 1.67): the process meets the specification with reasonable margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
+        "Cpk = 1.62 is in the capable band [1.33, 1.67): the process meets the specification with reasonable margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
       ],
       [
         "performance_capable",
-        "Ppk = 1.59 is in the capable band [1.33, 1.67): the process meets the specification with reasonable margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
+        "Ppk = 1.61 is in the capable band [1.33, 1.67): the process meets the specification with reasonable margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
       ],
       [
         "well_centered",
-        "Cpk (1.5) is close to Cp (1.53); the process is reasonably centred within the specification."
+        "Cpk (1.62) is close to Cp (1.66); the process is reasonably centred within the specification."
       ],
       [
         "within_overall_consistent",
-        "Short-term Cpk (1.5) and long-term Ppk (1.59) are close, indicating consistent behaviour with little between-subgroup drift over the study period."
+        "Short-term Cpk (1.62) and long-term Ppk (1.61) are close, indicating consistent behaviour with little between-subgroup drift over the study period."
       ],
       [
         "few_subgroups",
@@ -455,7 +455,7 @@
       ],
       [
         "cpk_confidence_interval",
-        "The approximate 95% confidence interval for Cpk is [1.22, 1.79]. This is a large-sample normal approximation, not an exact interval, and its assumptions (normality, stability) must hold for it to be valid."
+        "The approximate 95% confidence interval for Cpk is [1.32, 1.93]. This is a large-sample normal approximation, not an exact interval, and its assumptions (normality, stability) must hold for it to be valid."
       ]
     ],
     "recommendations": [
@@ -470,27 +470,35 @@
     ]
   },
   "non_normal": {
-    "headline": "Process is statistically UNSTABLE; capability indices are retained but are not reliable evidence of future performance until the process is brought into control.",
+    "headline": "Process stable; Cpk = 0.675 (inadequate) on the evaluated data.",
     "conclusions": [
       [
-        "process_unstable",
-        "The process is statistically UNSTABLE: SPC control rules (N1) detected out-of-control signals. Capability and performance indices must NOT be interpreted as reliable evidence of future process performance while the process is out of control. The numeric indices are retained below but are not trustworthy until the process is stabilized."
+        "process_stable",
+        "The process shows no SPC control-rule violations on the evaluated chart(s); it is statistically stable, so capability indices can be interpreted as evidence of process behaviour."
       ],
       [
-        "capability_capable",
-        "Cpk = 1.34 is in the capable band [1.33, 1.67): the process meets the specification with reasonable margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
+        "capability_inadequate",
+        "Cpk = 0.675 is below 1: the process does not meet the specification with adequate margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
       ],
       [
-        "performance_marginal",
-        "Ppk = 1.23 is in the marginal band [1, 1.33): barely adequate, with little safety margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
+        "performance_inadequate",
+        "Ppk = 0.656 is below 1: the process does not meet the specification with adequate margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
       ],
       [
         "off_center",
-        "Cpk (1.34) is materially below Cp (1.94) — a 31% shortfall — which indicates the process mean is off-centre within the specification, not that the process is inherently too variable."
+        "Cpk (0.675) is materially below Cp (0.774) — a 13% shortfall — which indicates the process mean is off-centre within the specification, not that the process is inherently too variable."
+      ],
+      [
+        "excessive_variation",
+        "Both Cp (0.774) and Cpk (0.675) are below 1. Even perfectly centred, the process spread is too wide for the specification: the limiting factor is process variation (or a tight tolerance), not centring."
       ],
       [
         "within_overall_consistent",
-        "Short-term Cpk (1.34) and long-term Ppk (1.23) are close, indicating consistent behaviour with little between-subgroup drift over the study period."
+        "Short-term Cpk (0.675) and long-term Ppk (0.656) are close, indicating consistent behaviour with little between-subgroup drift over the study period."
+      ],
+      [
+        "spec_margin_tight",
+        "The specification width (4) is narrower than the process's natural 6-sigma band (5.17); the tolerance is tight relative to the current process spread."
       ],
       [
         "non_normal",
@@ -498,21 +506,21 @@
       ],
       [
         "cpk_confidence_interval",
-        "The approximate 95% confidence interval for Cpk is [1.15, 1.54]. This is a large-sample normal approximation, not an exact interval, and its assumptions (normality, stability) must hold for it to be valid."
-      ],
-      [
-        "rule_violations_detail",
-        "SPC control-rule violations were detected: N1 (1 violation(s) total)."
+        "The approximate 95% confidence interval for Cpk is [0.561, 0.79]. This is a large-sample normal approximation, not an exact interval, and its assumptions (normality, stability) must hold for it to be valid."
       ]
     ],
     "recommendations": [
       [
-        "rec_investigate_stability",
-        "Investigate and eliminate the assignable (special) causes behind the SPC signals before optimizing or quoting capability. Stabilize the process first, then re-assess capability on in-control data."
-      ],
-      [
         "rec_investigate_centering",
         "The potential capability (Cp) is adequate but is not being realized because the process is off-centre. Investigate the process aim and consider shifting the process mean toward the specification nominal to recover capability."
+      ],
+      [
+        "rec_reduce_variation",
+        "Because potential capability itself is inadequate, centring adjustments alone cannot make the process capable. Reduce common-cause variation (tooling, fixturing, material consistency, machine condition) or, with the customer, review whether the tolerance is achievable for this process."
+      ],
+      [
+        "rec_review_specification",
+        "If the process variation reflects the true capability of the equipment, evaluate whether the specification width is appropriate for the process — an unachievably tight tolerance is a design/tolerancing issue, not a process defect."
       ],
       [
         "rec_check_distribution",
@@ -521,8 +529,7 @@
     ],
     "outcome_warnings": [],
     "capability_warnings": [
-      "Normality is rejected. Cp/Cpk/Pp/Ppk-to-PPM translation and the Cpk confidence interval assume a normal distribution; their probability interpretation is unreliable here. Use the 'Capability, non-normal' page (percentile method on a fitted distribution, or Box-Cox) for Pp/Ppk and PPM that do not assume normality.",
-      "The process is statistically UNSTABLE: SPC control rules detected out-of-control signals (location chart: N1). Capability/performance indices assume a stable, predictable process, so these numbers do NOT establish that the process is capable — a high Cpk on an unstable process is not trustworthy. The indices are reported unchanged; investigate and remove the special causes, then re-assess capability."
+      "Normality is rejected. Cp/Cpk/Pp/Ppk-to-PPM translation and the Cpk confidence interval assume a normal distribution; their probability interpretation is unreliable here. Use the 'Capability, non-normal' page (percentile method on a fitted distribution, or Box-Cox) for Pp/Ppk and PPM that do not assume normality."
     ]
   },
   "within_capability_not_assessed": {
@@ -538,7 +545,7 @@
       ],
       [
         "performance_excellent",
-        "Ppk = 1.98 is at or above 1.67: the process meets the specification with substantial margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
+        "Ppk = 1.88 is at or above 1.67: the process meets the specification with substantial margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
       ]
     ],
     "recommendations": [
@@ -563,31 +570,31 @@
       ],
       [
         "capability_excellent",
-        "Cpk = 3.46 is at or above 1.67: the process meets the specification with substantial margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
+        "Cpk = 2.76 is at or above 1.67: the process meets the specification with substantial margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
       ],
       [
         "performance_excellent",
-        "Ppk = 1.81 is at or above 1.67: the process meets the specification with substantial margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
+        "Ppk = 1.73 is at or above 1.67: the process meets the specification with substantial margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
       ],
       [
         "well_centered",
-        "Cpk (3.46) is close to Cp (3.56); the process is reasonably centred within the specification."
+        "Cpk (2.76) is close to Cp (2.93); the process is reasonably centred within the specification."
       ],
       [
         "long_term_drift",
-        "Overall performance Ppk (1.81) is materially worse than short-term capability Cpk (3.46) — a 48% gap. Within-subgroup variation is smaller than the total variation, which is the signature of between-subgroup drift or shifts over the study period."
+        "Overall performance Ppk (1.73) is materially worse than short-term capability Cpk (2.76) — a 37% gap. Within-subgroup variation is smaller than the total variation, which is the signature of between-subgroup drift or shifts over the study period."
       ],
       [
         "cpk_confidence_interval",
-        "The approximate 95% confidence interval for Cpk is [2.97, 3.94]. This is a large-sample normal approximation, not an exact interval, and its assumptions (normality, stability) must hold for it to be valid."
+        "The approximate 95% confidence interval for Cpk is [2.37, 3.15]. This is a large-sample normal approximation, not an exact interval, and its assumptions (normality, stability) must hold for it to be valid."
       ],
       [
         "rule_violations_detail",
-        "SPC control-rule violations were detected: N1, N2, N3, N5, N6, N8 (39 violation(s) total)."
+        "SPC control-rule violations were detected: N1, N2, N3, N5, N6, N8 (23 violation(s) total)."
       ],
       [
         "autocorrelated_observations",
-        "The individual readings are autocorrelated: lag-1 r1 = 0.713, outside +/-0.196 (approximate 95% bound for an independent series of 100). Consecutive readings are alike, so the moving range understates the process spread: the I-MR limits are narrower than they should be and out-of-control signals may be false alarms. Cp/Cpk, which use the same within sigma, are overstated."
+        "The individual readings are autocorrelated: lag-1 r1 = 0.628, outside +/-0.196 (approximate 95% bound for an independent series of 100). Consecutive readings are alike, so the moving range understates the process spread: the I-MR limits are narrower than they should be and out-of-control signals may be false alarms. Cp/Cpk, which use the same within sigma, are overstated."
       ]
     ],
     "recommendations": [
@@ -614,35 +621,35 @@
     "conclusions": [
       [
         "process_unstable",
-        "The process is statistically UNSTABLE: SPC control rules (N4, N7, N1) detected out-of-control signals. Capability and performance indices must NOT be interpreted as reliable evidence of future process performance while the process is out of control. The numeric indices are retained below but are not trustworthy until the process is stabilized."
+        "The process is statistically UNSTABLE: SPC control rules (N7, N1) detected out-of-control signals. Capability and performance indices must NOT be interpreted as reliable evidence of future process performance while the process is out of control. The numeric indices are retained below but are not trustworthy until the process is stabilized."
       ],
       [
-        "capability_excellent",
-        "Cpk = 1.77 is at or above 1.67: the process meets the specification with substantial margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
+        "capability_capable",
+        "Cpk = 1.62 is in the capable band [1.33, 1.67): the process meets the specification with reasonable margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
       ],
       [
         "performance_excellent",
-        "Ppk = 2.33 is at or above 1.67: the process meets the specification with substantial margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
+        "Ppk = 2.07 is at or above 1.67: the process meets the specification with substantial margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
       ],
       [
         "well_centered",
-        "Cpk (1.77) is close to Cp (1.78); the process is reasonably centred within the specification."
+        "Cpk (1.62) is close to Cp (1.63); the process is reasonably centred within the specification."
       ],
       [
         "within_overall_consistent",
-        "Short-term Cpk (1.77) and long-term Ppk (2.33) are close, indicating consistent behaviour with little between-subgroup drift over the study period."
+        "Short-term Cpk (1.62) and long-term Ppk (2.07) are close, indicating consistent behaviour with little between-subgroup drift over the study period."
       ],
       [
         "cpk_confidence_interval",
-        "The approximate 95% confidence interval for Cpk is [1.52, 2.03]. This is a large-sample normal approximation, not an exact interval, and its assumptions (normality, stability) must hold for it to be valid."
+        "The approximate 95% confidence interval for Cpk is [1.38, 1.85]. This is a large-sample normal approximation, not an exact interval, and its assumptions (normality, stability) must hold for it to be valid."
       ],
       [
         "rule_violations_detail",
-        "SPC control-rule violations were detected: N4, N7, N1 (6 violation(s) total)."
+        "SPC control-rule violations were detected: N7, N1 (5 violation(s) total)."
       ],
       [
         "autocorrelated_observations",
-        "The individual readings are autocorrelated: lag-1 r1 = -0.681, outside +/-0.196 (approximate 95% bound for an independent series of 100). Consecutive readings alternate, so the moving range overstates the process spread: the I-MR limits are wider than they should be and real signals may be missed. Cp/Cpk are understated."
+        "The individual readings are autocorrelated: lag-1 r1 = -0.654, outside +/-0.196 (approximate 95% bound for an independent series of 100). Consecutive readings alternate, so the moving range overstates the process spread: the I-MR limits are wider than they should be and real signals may be missed. Cp/Cpk are understated."
       ]
     ],
     "recommendations": [
@@ -657,7 +664,7 @@
     ],
     "outcome_warnings": [],
     "capability_warnings": [
-      "The process is statistically UNSTABLE: SPC control rules detected out-of-control signals (location chart: N4, N7; dispersion chart: N1). Capability/performance indices assume a stable, predictable process, so these numbers do NOT establish that the process is capable — a high Cpk on an unstable process is not trustworthy. The indices are reported unchanged; investigate and remove the special causes, then re-assess capability."
+      "The process is statistically UNSTABLE: SPC control rules detected out-of-control signals (location chart: N7; dispersion chart: N1). Capability/performance indices assume a stable, predictable process, so these numbers do NOT establish that the process is capable — a high Cpk on an unstable process is not trustworthy. The indices are reported unchanged; investigate and remove the special causes, then re-assess capability."
     ]
   },
   "no_spec_autocorrelated": {
@@ -666,7 +673,7 @@
     "recommendations": [],
     "outcome_warnings": [
       "No specification limits were provided, so capability/performance indices and the engineering interpretation cannot be computed. SPC charts and stability analysis are still available.",
-      "The individual readings are autocorrelated: lag-1 r1 = 0.713, outside +/-0.196 (approximate 95% bound for an independent series of 100). Consecutive readings are alike, so the moving range understates the process spread: the I-MR limits are narrower than they should be and out-of-control signals may be false alarms. Cp/Cpk, which use the same within sigma, are overstated."
+      "The individual readings are autocorrelated: lag-1 r1 = 0.628, outside +/-0.196 (approximate 95% bound for an independent series of 100). Consecutive readings are alike, so the moving range understates the process spread: the I-MR limits are narrower than they should be and out-of-control signals may be false alarms. Cp/Cpk, which use the same within sigma, are overstated."
     ],
     "capability_warnings": []
   },
@@ -680,7 +687,7 @@
     "capability_warnings": []
   },
   "spec_margin_tight": {
-    "headline": "Process stable; Cpk = 0.616 (marginal) on the evaluated data.",
+    "headline": "Process stable; Cpk = 0.66 (marginal) on the evaluated data.",
     "conclusions": [
       [
         "process_stable",
@@ -688,23 +695,23 @@
       ],
       [
         "capability_marginal",
-        "Cpk = 0.616 is in the marginal band [0.5, 1): barely adequate, with little safety margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
+        "Cpk = 0.66 is in the marginal band [0.5, 1): barely adequate, with little safety margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
       ],
       [
         "performance_marginal",
-        "Ppk = 0.603 is in the marginal band [0.5, 1): barely adequate, with little safety margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
+        "Ppk = 0.63 is in the marginal band [0.5, 1): barely adequate, with little safety margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
       ],
       [
         "well_centered",
-        "Cpk (0.616) is close to Cp (0.625); the process is reasonably centred within the specification."
+        "Cpk (0.66) is close to Cp (0.686); the process is reasonably centred within the specification."
       ],
       [
         "within_overall_consistent",
-        "Short-term Cpk (0.616) and long-term Ppk (0.603) are close, indicating consistent behaviour with little between-subgroup drift over the study period."
+        "Short-term Cpk (0.66) and long-term Ppk (0.63) are close, indicating consistent behaviour with little between-subgroup drift over the study period."
       ],
       [
         "spec_margin_tight",
-        "The specification width (1.2) is narrower than the process's natural 6-sigma band (1.92); the tolerance is tight relative to the current process spread."
+        "The specification width (1.2) is narrower than the process's natural 6-sigma band (1.75); the tolerance is tight relative to the current process spread."
       ],
       [
         "few_subgroups",
@@ -712,7 +719,7 @@
       ],
       [
         "cpk_confidence_interval",
-        "The approximate 95% confidence interval for Cpk is [0.477, 0.756]. This is a large-sample normal approximation, not an exact interval, and its assumptions (normality, stability) must hold for it to be valid."
+        "The approximate 95% confidence interval for Cpk is [0.514, 0.806]. This is a large-sample normal approximation, not an exact interval, and its assumptions (normality, stability) must hold for it to be valid."
       ]
     ],
     "recommendations": [],
@@ -722,31 +729,31 @@
     ]
   },
   "xbar_s": {
-    "headline": "Process stable; Cpk = 1.76 (excellent) on the evaluated data.",
+    "headline": "Process stable; Cpk = 1.49 (capable) on the evaluated data.",
     "conclusions": [
       [
         "process_stable",
         "The process shows no SPC control-rule violations on the evaluated chart(s); it is statistically stable, so capability indices can be interpreted as evidence of process behaviour."
       ],
       [
-        "capability_excellent",
-        "Cpk = 1.76 is at or above 1.67: the process meets the specification with substantial margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
+        "capability_capable",
+        "Cpk = 1.49 is in the capable band [1.33, 1.67): the process meets the specification with reasonable margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
       ],
       [
-        "performance_excellent",
-        "Ppk = 1.79 is at or above 1.67: the process meets the specification with substantial margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
+        "performance_capable",
+        "Ppk = 1.55 is in the capable band [1.33, 1.67): the process meets the specification with reasonable margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
       ],
       [
         "well_centered",
-        "Cpk (1.76) is close to Cp (1.76); the process is reasonably centred within the specification."
+        "Cpk (1.49) is close to Cp (1.5); the process is reasonably centred within the specification."
       ],
       [
         "within_overall_consistent",
-        "Short-term Cpk (1.76) and long-term Ppk (1.79) are close, indicating consistent behaviour with little between-subgroup drift over the study period."
+        "Short-term Cpk (1.49) and long-term Ppk (1.55) are close, indicating consistent behaviour with little between-subgroup drift over the study period."
       ],
       [
         "cpk_confidence_interval",
-        "The approximate 95% confidence interval for Cpk is [1.58, 1.93]. This is a large-sample normal approximation, not an exact interval, and its assumptions (normality, stability) must hold for it to be valid."
+        "The approximate 95% confidence interval for Cpk is [1.34, 1.64]. This is a large-sample normal approximation, not an exact interval, and its assumptions (normality, stability) must hold for it to be valid."
       ]
     ],
     "recommendations": [
@@ -757,6 +764,49 @@
     ],
     "outcome_warnings": [],
     "capability_warnings": []
+  },
+  "excluded_rows": {
+    "headline": "Process stable; Cpk = 1.6 (capable) on the evaluated data.",
+    "conclusions": [
+      [
+        "process_stable",
+        "The process shows no SPC control-rule violations on the evaluated chart(s); it is statistically stable, so capability indices can be interpreted as evidence of process behaviour."
+      ],
+      [
+        "capability_capable",
+        "Cpk = 1.6 is in the capable band [1.33, 1.67): the process meets the specification with reasonable margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
+      ],
+      [
+        "performance_capable",
+        "Ppk = 1.56 is in the capable band [1.33, 1.67): the process meets the specification with reasonable margin. (Category bands are an engineering interpretation convention, not a statistical law.)"
+      ],
+      [
+        "well_centered",
+        "Cpk (1.6) is close to Cp (1.68); the process is reasonably centred within the specification."
+      ],
+      [
+        "within_overall_consistent",
+        "Short-term Cpk (1.6) and long-term Ppk (1.56) are close, indicating consistent behaviour with little between-subgroup drift over the study period."
+      ],
+      [
+        "few_subgroups",
+        "Only 12 rational subgroups were used (< 20); the within-subgroup sigma estimate and the stability picture rest on limited data."
+      ],
+      [
+        "cpk_confidence_interval",
+        "The approximate 95% confidence interval for Cpk is [1.3, 1.9]. This is a large-sample normal approximation, not an exact interval, and its assumptions (normality, stability) must hold for it to be valid."
+      ]
+    ],
+    "recommendations": [
+      [
+        "rec_maintain",
+        "The process is stable and capable. Maintain current controls and continue SPC monitoring to detect any future shift or drift early."
+      ]
+    ],
+    "outcome_warnings": [],
+    "capability_warnings": [
+      "Only 12 subgroups (< 20). Too few rational subgroups to trust the within-subgroup sigma estimate or the stability picture."
+    ]
   },
   "pistonrings": {
     "headline": "Process is statistically UNSTABLE; capability indices are retained but are not reliable evidence of future performance until the process is brought into control.",

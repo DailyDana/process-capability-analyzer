@@ -231,6 +231,27 @@ class TestStoryClock:
         assert "Timestamp | 2026-01-15 08:30" in lines
 
 
+class TestExcludedRows:
+    """Blank, text and non-finite cells are dropped; the report names the original rows."""
+
+    def test_request_keeps_original_row_numbers(self) -> None:
+        request = SCENARIOS["excluded_rows"]()
+        assert len(request.values) == 60
+        assert [i for i in range(64) if i not in request.original_indices] == [3, 17, 18, 41]
+
+    def test_story_has_the_excluded_observations_section(self) -> None:
+        lines = story_text(run_scenario("excluded_rows"), SCENARIOS["excluded_rows"]())
+        assert "Input rows | 64" in lines
+        assert "Observations excluded | 4" in lines
+        start = lines.index("Excluded observations")
+        assert lines[start + 1 : start + 5] == [
+            "• Row 3: Blank or missing value.",
+            "• Row 17: Could not be parsed as a number: 'abc'.",
+            "• Row 18: Value is infinite (not a valid measurement).",
+            "• Row 41: Blank or missing value.",
+        ]
+
+
 class TestStoryText:
     def test_story_is_stable_between_calls(self) -> None:
         name = PDF_SCENARIOS[1]

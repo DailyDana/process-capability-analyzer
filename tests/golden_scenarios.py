@@ -17,6 +17,7 @@ Values are rounded to 4 decimals so that the request does not depend on
 floating-point noise in the generator.
 """
 
+# Data come from RandomState (frozen stream, NEP 19) and basic calls only; Generator streams may change between numpy versions.
 from __future__ import annotations
 
 import io
@@ -38,6 +39,7 @@ from reportlab.platypus import (
     Table,
 )
 
+from app.data.validation import DetailedCleaning
 from app.explain.derivations import capability_derivations
 from app.interpret.thresholds import InterpretationThresholds
 from app.reporting import pdf_report
@@ -78,7 +80,7 @@ GENERATED_MASK = "<timestamp>"
 CHARACTERISTIC = "Inside diameter"
 
 #: Scenarios whose PDF story is frozen (``pdf_story_en.json``).
-PDF_SCENARIOS = ("pistonrings", "process_unstable", "one_sided_spec")
+PDF_SCENARIOS = ("pistonrings", "process_unstable", "one_sided_spec", "excluded_rows")
 
 #: Chart label the capability page puts in the report's "Control chart" row.
 _CHART_LABEL = {
@@ -91,6 +93,10 @@ _CHART_LABEL = {
 # ---------------------------------------------------------------------------
 # Building requests
 # ---------------------------------------------------------------------------
+#: Cleaning result behind each request, keyed by what the request holds of it.
+_CLEANINGS: dict[tuple, DetailedCleaning] = {}
+
+
 def _request(
     values: Sequence[float],
     *,
@@ -102,11 +108,17 @@ def _request(
     unit: str = "mm",
     **extra,
 ) -> AnalysisRequest:
-    """Clean the raw column the way the page does, then describe the analysis."""
-    cleaning = clean_column([round(float(v), 4) for v in values])
+    """Clean the raw column the way the page does, then describe the analysis.
+
+    Numbers are rounded to 4 decimals; anything else (blank, text, ``inf``) is
+    passed to the cleaning layer untouched, so rows can be excluded.
+    """
+    cleaning = clean_column(
+        [round(float(v), 4) if isinstance(v, (int, float, np.floating)) else v for v in values]
+    )
     spec, errors, _ = make_spec(usl=usl, lsl=lsl, nominal=nominal, unit=unit)
     assert not errors, errors
-    return AnalysisRequest(
+    request = AnalysisRequest(
         values=tuple(cleaning.values),
         chart_kind=chart,
         subgroup_size=n,
@@ -115,10 +127,13 @@ def _request(
         original_indices=tuple(cleaning.used_indices),
         **extra,
     )
+    # The report needs the row counts and exclusion reasons, which the request does not carry.
+    _CLEANINGS[(request.values, request.original_indices)] = cleaning
+    return request
 
 
 def _normal(seed: int, mean: float, sd: float, n: int) -> list[float]:
-    return list(np.random.default_rng(seed).normal(mean, sd, n))
+    return list(np.random.RandomState(seed).normal(mean, sd, n))
 
 
 def _example_values(filename: str) -> list[float]:
@@ -127,18 +142,33 @@ def _example_values(filename: str) -> list[float]:
     return list(loaded.frame["measurement"].tolist())
 
 
+def _skewed(seed: int, n: int) -> list[float]:
+    """Right-skewed readings: 10 + 3 u^3 for uniform u (plain arithmetic on uniform draws)."""
+    return list(10.0 + 3.0 * np.random.RandomState(seed).uniform(0.0, 1.0, n) ** 3)
+
+
 def _drifting_subgroups() -> list[float]:
     """30 subgroups of 5: tight within a subgroup, mean creeping upward."""
-    rng = np.random.default_rng(7)
+    rng = np.random.RandomState(7)
     out: list[float] = []
     for k in range(30):
         out.extend(rng.normal(9.2 + 0.06 * k, 0.1, 5))
     return out
 
 
+def _raw_with_bad_rows() -> list:
+    """64 raw cells: 60 readings plus a blank, a text cell, an infinity and a None."""
+    raw: list = _normal(61, 10.0, 0.3, 64)
+    raw[3] = ""
+    raw[17] = "abc"
+    raw[18] = "inf"
+    raw[41] = None
+    return raw
+
+
 def _ar1(seed: int, phi: float, n: int, mean: float = 10.0, sd: float = 0.2) -> list[float]:
     """Autoregressive series: x[t] = phi * x[t-1] + noise (stationary start)."""
-    rng = np.random.default_rng(seed)
+    rng = np.random.RandomState(seed)
     noise = rng.normal(0.0, sd, n)
     x = np.empty(n)
     x[0] = noise[0] / np.sqrt(1.0 - phi * phi)
@@ -178,7 +208,7 @@ SCENARIOS: dict[str, Callable[[], AnalysisRequest]] = {
     "few_subgroups": lambda: _request(_normal(32, 10.0, 0.3, 60), usl=11.5, lsl=8.5, nominal=10.0),
     # skewed data: non_normal
     "non_normal": lambda: _request(
-        list(10.0 + np.random.default_rng(33).exponential(0.4, 100)),
+        _skewed(33, 100),
         usl=13.0, lsl=9.0, nominal=11.0,
     ),
     # time order not attested: within_capability_not_assessed
@@ -209,6 +239,8 @@ SCENARIOS: dict[str, Callable[[], AnalysisRequest]] = {
         _normal(36, 10.0, 0.3, 200), chart=ChartKind.XBAR_S, n=10,
         usl=11.5, lsl=8.5, nominal=10.0,
     ),
+    # blank, text and non-finite cells in the raw column: rows excluded, original row numbers kept
+    "excluded_rows": lambda: _request(_raw_with_bad_rows(), usl=11.5, lsl=8.5, nominal=10.0),
     # the page's piston-ring example: limits from the first 25 subgroups
     "pistonrings": lambda: _request(
         _example_values("pistonrings.csv"), usl=74.05, lsl=73.95, nominal=74.0,
@@ -244,9 +276,7 @@ def _build_pdf(outcome: AnalysisOutcome, request: AnalysisRequest) -> bytes:
     assert outcome.capability is not None and outcome.interpretation is not None, (
         "a PDF needs a specification (capability and interpretation)"
     )
-    indices = request.original_indices
-    if indices is None:
-        indices = tuple(range(len(request.values)))
+    cleaning = _CLEANINGS[(request.values, request.original_indices)]
     meta = ExportMeta(
         characteristic=CHARACTERISTIC,
         unit=request.unit or None,
@@ -262,8 +292,8 @@ def _build_pdf(outcome: AnalysisOutcome, request: AnalysisRequest) -> bytes:
         capability=outcome.capability,
         interpretation=outcome.interpretation,
         descriptive=outcome.descriptive,
-        measurements=list(request.values),
-        measurement_indices=list(indices),
+        measurements=list(cleaning.values),
+        measurement_indices=list(cleaning.used_indices),
         evaluations=[outcome.location_eval, outcome.dispersion_eval],
         methodology=MethodologyInfo(
             data_regime=outcome.data_regime.value if outcome.data_regime else None,
@@ -272,10 +302,13 @@ def _build_pdf(outcome: AnalysisOutcome, request: AnalysisRequest) -> bytes:
             n_subgroups=outcome.n_subgroups,
             within_estimator=outcome.within_estimator_used,
             rule_set=request.rule_set.value,
-            n_input_rows=len(request.values),
+            n_input_rows=cleaning.report.n_input,
             n_used=outcome.n_used,
-            n_excluded=0,
-            exclusion_notes=(),
+            n_excluded=cleaning.report.n_dropped,
+            # same text as app/ui/capability_page.py, section 8
+            exclusion_notes=tuple(
+                f"Row {r.original_index}: {r.reason}" for r in cleaning.excluded
+            ),
             control_limits=outcome.phase.describe() if outcome.phase else None,
         ),
     )
