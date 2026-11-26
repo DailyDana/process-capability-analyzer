@@ -687,27 +687,69 @@ class TestThousandsAndDecimals:
         assert "2 cell(s)" in torque[0] and "'1,234'" in torque[0] and "1.234" in torque[0]
         assert not any("Column 'Other'" in w for w in study.warnings)
 
-    def test_dot_three_digits_in_a_semicolon_or_tab_file_warns_without_changing_value(self):
+    def test_dot_three_digits_warn_only_when_the_column_contradicts_itself(self):
         for sep in (";", "\t"):
-            text = f"T{sep}U\n1.234{sep}1\n2.5{sep}2\n"
+            mixed = f"T{sep}U\n1.002{sep}1\n998{sep}2\n1.005{sep}3\n"
             study = load_study(
-                _csv(text), "d.csv", specs_data=_csv("characteristic;usl\nT;5\n"),
+                _csv(mixed), "d.csv", specs_data=_csv("characteristic;usl\nT;5\n"),
+                specs_filename="s.csv",
+            )
+            assert study.frame["T"].tolist() == [1.002, 998.0, 1.005]      # reading unchanged
+            assert any("Column 'T'" in w and "'1.002'" in w and "point" in w for w in study.warnings)
+            quiet = f"T{sep}U\n1.234{sep}1\n2.5{sep}2\n"
+            study = load_study(
+                _csv(quiet), "d.csv", specs_data=_csv("characteristic;usl\nT;5\n"),
                 specs_filename="s.csv",
             )
             assert study.frame["T"].tolist() == [1.234, 2.5]
-            assert any("Column 'T'" in w and "'1.234'" in w and "point" in w for w in study.warnings)
+            assert not any("Column 'T'" in w for w in study.warnings)
         comma = load_study(
-            _csv("T,U\n1.234,1\n2.5,2\n"), "d.csv", specs_data=_csv("characteristic;usl\nT;5\n"),
+            _csv("T,U\n1.002,1\n998,2\n"), "d.csv", specs_data=_csv("characteristic;usl\nT;5\n"),
             specs_filename="s.csv",
         )
-        assert comma.frame["T"].tolist() == [1.234, 2.5]
+        assert comma.frame["T"].tolist() == [1.002, 998.0]
         assert not any("Column 'T'" in w for w in comma.warnings)
 
-    def test_excel_text_cell_with_three_digits_warns(self):
-        data = _xlsx({"Data": [["T"], ["1,234"], ["2,5"]], "Specs": [["characteristic", "usl"], ["T", 9]]})
-        study = load_study(data, "d.xlsx")
+    def test_three_decimal_measurements_alone_do_not_warn(self):
+        # review round 1 addendum, decision 2': 9,980 and 25,004 are ordinary measurements
+        text = "A;B\n9,980;25,004\n9,982;25,001\n9,975;24,998\n"
+        study = load_study(
+            _csv(text), "d.csv", specs_data=_csv("characteristic;usl\nA;11\n"), specs_filename="s.csv"
+        )
+        assert study.frame["A"].tolist() == [9.98, 9.982, 9.975]
+        assert study.frame["B"].tolist() == [25.004, 25.001, 24.998]
+        assert study.warnings == ()
+        excel = load_study(
+            _xlsx({"Data": [["A"], ["9,980"], ["9,982"], ["9,975"]],
+                   "Specs": [["characteristic", "usl"], ["A", 11]]}),
+            "d.xlsx",
+        )
+        assert excel.frame["A"].tolist() == [9.98, 9.982, 9.975]
+        assert excel.warnings == ()
+
+    def test_column_mixing_plain_numbers_and_thousands_style_warns(self):
+        # 998 next to 1,002: one of the two readings is wrong
+        text = "Torque;U\n998;1\n1,002;2\n999;3\n1,005;4\n"
+        study = load_study(
+            _csv(text), "d.csv", specs_data=_csv("characteristic;usl\nTorque;5\n"),
+            specs_filename="s.csv",
+        )
+        assert study.frame["Torque"].tolist() == [998.0, 1.002, 999.0, 1.005]
+        warnings = [w for w in study.warnings if "Column 'Torque'" in w]
+        assert len(warnings) == 1 and "2 cell(s)" in warnings[0] and "1.002" in warnings[0]
+
+    def test_excel_text_cells_contradiction_and_quiet_case(self):
+        mixed = _xlsx({"Data": [["T"], [998], ["1,002"], ["999"], ["1,005"]],
+                       "Specs": [["characteristic", "usl"], ["T", 9]]})
+        study = load_study(mixed, "d.xlsx")
+        assert study.frame["T"].tolist() == [998.0, 1.002, 999.0, 1.005]
+        warnings = [w for w in study.warnings if "Column 'T'" in w]
+        assert len(warnings) == 1 and "2 cell(s)" in warnings[0]
+        quiet = _xlsx({"Data": [["T"], ["1,234"], ["2,5"]],
+                       "Specs": [["characteristic", "usl"], ["T", 9]]})
+        study = load_study(quiet, "d.xlsx")
         assert study.frame["T"].tolist() == [1.234, 2.5]
-        assert any("Column 'T'" in w and "1 cell(s)" in w for w in study.warnings)
+        assert study.warnings == ()
 
     def test_unambiguous_decimal_commas_do_not_warn(self):
         study = load_study(

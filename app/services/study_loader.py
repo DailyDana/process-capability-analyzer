@@ -63,9 +63,9 @@ _UNSIGNED = r"(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
 #: A number written with a decimal comma ("12,5"); thousands separators do not match.
 _DECIMAL_COMMA = re.compile(r"^\s*[+\-−]?\d+,\d+\s*$")
 #: ... with exactly three digits after the comma: could be a thousands separator.
-_COMMA_THREE = re.compile(r"^\s*[+\-−]?\d+,\d{3}\s*$")
+_COMMA_THREE = re.compile(r"^\s*[+\-−]?\d{1,3},\d{3}\s*$")
 #: ... a decimal point followed by exactly three digits (in a ';' or tab file).
-_DOT_THREE = re.compile(r"^\s*[+\-−]?\d+\.\d{3}\s*$")
+_DOT_THREE = re.compile(r"^\s*[+\-−]?\d{1,3}\.\d{3}\s*$")
 _UNSIGNED_NUMBER = re.compile(_UNSIGNED)
 _DIGITS_ONLY = re.compile(r"^\d+$")
 _QUOTED = re.compile(r'"[^"]*"')
@@ -383,9 +383,12 @@ def _convert_cell(
     A decimal comma is read only when ``decimal_comma``; with ``infer_numbers``
     plain numbers in text are read as well. Cells that may be written either
     way (``1,234`` and, with ``dot_check``, ``1.234``) are converted and
-    recorded in ``seen`` for one warning per column.
+    recorded in ``seen`` (with the smallest value read, and the largest number
+    that is not ambiguous) for :func:`_ambiguity_warnings`.
     """
     if not isinstance(value, str):
+        if isinstance(value, numbers.Real) and not isinstance(value, bool):
+            _note_plain(seen, float(value))
         return value
     text = value.strip()
     if not text:
@@ -394,23 +397,50 @@ def _convert_cell(
         number = _parse_comma(text)
         if number is not None:
             if _COMMA_THREE.match(text):
-                entry = seen.setdefault("comma", [0, text])
+                entry = seen.setdefault("comma", [0, text, abs(number)])
                 entry[0] += 1
+                entry[2] = min(entry[2], abs(number))
+            else:
+                _note_plain(seen, number)
             return number
     if infer_numbers:
         number = _parse_plain(text)
         if number is not None:
             if dot_check and _DOT_THREE.match(text):
-                entry = seen.setdefault("dot", [0, text])
+                entry = seen.setdefault("dot", [0, text, abs(number)])
                 entry[0] += 1
+                entry[2] = min(entry[2], abs(number))
+            else:
+                _note_plain(seen, number)
             return number
     return text
 
 
+def _note_plain(seen: dict[str, list], number: float) -> None:
+    if math.isfinite(number):
+        seen["plain_max"] = [max(abs(number), seen.get("plain_max", [0.0])[0])]
+
+
+#: A number without separator this many times larger than the decimal reading of
+#: an ambiguous cell in the same column makes the column contradict itself.
+_CONTRADICTION_FACTOR = 100
+
+
 def _ambiguity_warnings(column: str, seen: dict[str, list]) -> list[str]:
+    """One warning per column whose own cells disagree about a separator.
+
+    ``998`` next to ``1,002`` cannot both be right: 1,002 is a thousands
+    separator if the column is of magnitude 1000. Three decimals on their own
+    (``9,980``, ``25,004``) are ordinary and give no warning.
+    """
     out = []
+    plain_max = seen.get("plain_max", [0.0])[0]
+    if "comma" in seen and plain_max < _CONTRADICTION_FACTOR * seen["comma"][2]:
+        seen = {k: v for k, v in seen.items() if k != "comma"}
+    if "dot" in seen and plain_max < _CONTRADICTION_FACTOR * seen["dot"][2]:
+        seen = {k: v for k, v in seen.items() if k != "dot"}
     if "comma" in seen:
-        count, example = seen["comma"]
+        count, example, _ = seen["comma"]
         number = _parse_comma(example)
         out.append(
             f"Column '{column}': {count} cell(s) with a comma followed by exactly three digits "
@@ -418,7 +448,7 @@ def _ambiguity_warnings(column: str, seen: dict[str, list]) -> list[str]:
             "thousands separator, these values are wrong: write the numbers without it."
         )
     if "dot" in seen:
-        count, example = seen["dot"]
+        count, example, _ = seen["dot"]
         out.append(
             f"Column '{column}': {count} cell(s) with a point followed by exactly three digits "
             f"(for example '{example}') were read as decimals ({_parse_plain(example):g}). If the "
