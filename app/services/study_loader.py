@@ -7,6 +7,11 @@ decimal commas, semicolon separators, blank rows, broken cells, missing
 columns. The loader never raises for such input; it returns a
 :class:`StudyInput` whose ``error`` says what is wrong in plain language.
 
+The rule behind the number handling: the loader never changes a number it is
+not sure about. When a text cell may be read in two ways it is either left as
+text (the cleaning layer then excludes it with a note) or read one way and a
+warning says so.
+
 Nothing in a file is ever evaluated. Cells are read as values (an Excel
 formula is read as the value Excel last stored for it), the file name is only
 ever echoed as text, and a file is never opened as a path.
@@ -17,6 +22,7 @@ Where a problem concerns one characteristic only (a bad limit, an unknown
 chart name), the row becomes a :class:`CharacteristicSpec` with ``error`` set,
 so ``run_study`` reports that characteristic as failed and the others go on.
 Duplicate names, unknown data columns and the like are left to ``run_study``.
+Row numbers in messages are the physical row numbers of the file or sheet.
 """
 
 from __future__ import annotations
@@ -28,10 +34,12 @@ import numbers
 import re
 import unicodedata
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Optional
 
+import numpy as np
 import pandas as pd
+from openpyxl import load_workbook
 
 from app.services.analysis import ChartKind
 from app.services.study import CharacteristicSpec
@@ -41,17 +49,27 @@ __all__ = ["StudyInput", "read_table", "parse_specs", "load_study"]
 #: Largest accepted upload, and largest accepted size of an Excel file once unzipped.
 MAX_FILE_BYTES = 50 * 1024 * 1024
 MAX_UNZIPPED_BYTES = 400 * 1024 * 1024
-#: Largest accepted table, in cells.
+#: Largest accepted table, in cells (padding cells of a sparse sheet included),
+#: in rows and in columns. Checked while reading, not after.
 MAX_CELLS = 10_000_000
+MAX_ROWS = 1_048_576
+MAX_COLUMNS = 2_000
 
 _EXCEL_EXTENSIONS = (".xlsx", ".xlsm")
 _TEXT_EXTENSIONS = (".csv", ".txt", ".tsv")
 
+_SIGNS = "+-−"                      # plus, minus, Unicode minus
+_UNSIGNED = r"(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
 #: A number written with a decimal comma ("12,5"); thousands separators do not match.
-_DECIMAL_COMMA = re.compile(r"^\s*-?\d+,\d+\s*$")
-#: A plain number as text (decimal point); stricter than ``float`` (no "nan", "inf", "1_0").
-_PLAIN_NUMBER = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$")
+_DECIMAL_COMMA = re.compile(r"^\s*[+\-−]?\d+,\d+\s*$")
+#: ... with exactly three digits after the comma: could be a thousands separator.
+_COMMA_THREE = re.compile(r"^\s*[+\-−]?\d+,\d{3}\s*$")
+#: ... a decimal point followed by exactly three digits (in a ';' or tab file).
+_DOT_THREE = re.compile(r"^\s*[+\-−]?\d+\.\d{3}\s*$")
+_UNSIGNED_NUMBER = re.compile(_UNSIGNED)
+_DIGITS_ONLY = re.compile(r"^\d+$")
 _QUOTED = re.compile(r'"[^"]*"')
+_BRACKET_SUFFIX = re.compile(r"\s*[(\[][^()\[\]]*[)\]]\s*$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,6 +88,31 @@ class StudyInput:
     specs: tuple[CharacteristicSpec, ...] = ()
     warnings: tuple[str, ...] = ()
     source_name: str = ""
+
+
+@dataclass(slots=True)
+class _Grid:
+    """Cells as read, before they become a table.
+
+    ``numbers`` holds the physical row number (1-based, as the customer sees it
+    in the file or sheet) of each row. ``delimiter`` is the separator of a text
+    file (``None`` for a single column, and for Excel).
+    """
+
+    rows: list[list[Any]]
+    numbers: list[int]
+    is_text: bool = False
+    delimiter: Optional[str] = None
+    notes: list[str] = field(default_factory=list)
+
+    @property
+    def decimal_comma(self) -> bool:
+        """Whether a text cell like ``12,5`` may be read as a number.
+
+        Not in a comma-separated file: there the comma is the separator, a
+        quoted ``"1,002"`` is far more likely a thousands separator.
+        """
+        return not (self.is_text and self.delimiter == ",")
 
 
 # ---------------------------------------------------------------------------
@@ -109,6 +152,13 @@ def _extension(filename: str) -> str:
     return ""
 
 
+def _unsupported(filename: str) -> ValueError:
+    return ValueError(
+        f"Unsupported file type '{filename}'. Please use a CSV (.csv/.txt/.tsv) "
+        "or Excel (.xlsx/.xlsm) file."
+    )
+
+
 def _find_sheet(names: list[str], wanted: str) -> Optional[str]:
     """A sheet by name, exact first, then ignoring case and surrounding blanks."""
     if wanted in names:
@@ -124,6 +174,29 @@ def _sheet_list(names: list[str]) -> str:
     return ", ".join(f"'{n}'" for n in names) if names else "(none)"
 
 
+def _size_text(size: int) -> str:
+    return f"{size / (1024 * 1024):.1f} MB" if size >= 1024 * 1024 else f"{max(size, 1) / 1024:.1f} KB"
+
+
+def _parse_plain(text: str) -> Optional[float]:
+    """A number with a decimal point (sign ``+``, ``-`` or U+2212 allowed); stricter than ``float``."""
+    text = text.strip()
+    sign = 1.0
+    if text and text[0] in _SIGNS:
+        sign = 1.0 if text[0] == "+" else -1.0
+        text = text[1:]
+    if not _UNSIGNED_NUMBER.fullmatch(text):
+        return None
+    return sign * float(text)
+
+
+def _parse_comma(text: str) -> Optional[float]:
+    """A number written with a decimal comma, else None."""
+    if not _DECIMAL_COMMA.match(text):
+        return None
+    return _parse_plain(text.strip().replace(",", "."))
+
+
 # ---------------------------------------------------------------------------
 # Reading files into a grid of cells
 # ---------------------------------------------------------------------------
@@ -134,12 +207,11 @@ def _check_size(raw: bytes, label: str) -> None:
         raise ValueError(f"{label} is empty.")
     if len(raw) > MAX_FILE_BYTES:
         raise ValueError(
-            f"{label} is too large ({len(raw) // (1024 * 1024)} MB); "
-            f"the limit is {MAX_FILE_BYTES // (1024 * 1024)} MB."
+            f"{label} is too large ({_size_text(len(raw))}); the limit is {_size_text(MAX_FILE_BYTES)}."
         )
 
 
-def _open_workbook(raw: bytes, label: str) -> pd.ExcelFile:
+def _open_workbook(raw: bytes, label: str):
     try:
         with zipfile.ZipFile(io.BytesIO(raw)) as archive:
             unzipped = sum(info.file_size for info in archive.infolist())
@@ -151,19 +223,44 @@ def _open_workbook(raw: bytes, label: str) -> pd.ExcelFile:
     if unzipped > MAX_UNZIPPED_BYTES:
         raise ValueError(f"{label} is too large once unpacked; refusing to open it.")
     try:
-        return pd.ExcelFile(io.BytesIO(raw), engine="openpyxl")
+        return load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
     except Exception as exc:  # noqa: BLE001 - surfaced as a plain message
-        raise ValueError(f"Could not read {label}: {exc}") from None
+        raise ValueError(f"{label} could not be opened as an Excel workbook ({exc}).") from None
 
 
-def _excel_grid(book: pd.ExcelFile, sheet: str, label: str) -> list[list[Any]]:
+def _excel_grid(book, sheet: str, label: str) -> _Grid:
+    """Cells of one sheet, row by row, stopping as soon as a size limit is passed.
+
+    The limits count every cell the sheet declares, padding included, so a
+    sparse sheet with two filled cells and a far-away corner is stopped long
+    before it can fill the memory. Each stored row is trimmed of its trailing
+    blanks.
+    """
+    rows: list[list[Any]] = []
+    numbers_: list[int] = []
+    total = 0
     try:
-        raw = book.parse(sheet_name=sheet, header=None, dtype=object)
+        for number, raw_row in enumerate(book[sheet].iter_rows(min_row=1, values_only=True), 1):
+            total += len(raw_row)
+            if total > MAX_CELLS:
+                raise ValueError(
+                    f"{label} is too large: it has more than {MAX_CELLS} cells "
+                    "(counting empty ones inside the sheet's used range)."
+                )
+            if number > MAX_ROWS:
+                raise ValueError(f"{label} has more than {MAX_ROWS} rows.")
+            row = [None if _is_blank(v) else v for v in raw_row]
+            while row and row[-1] is None:
+                row.pop()
+            if len(row) > MAX_COLUMNS:
+                raise ValueError(f"{label} has more than {MAX_COLUMNS} columns.")
+            rows.append(row)
+            numbers_.append(number)
+    except ValueError:
+        raise
     except Exception as exc:  # noqa: BLE001
         raise ValueError(f"Could not read {label}: {exc}") from None
-    if raw.size > MAX_CELLS:
-        raise ValueError(f"{label} is too large ({raw.size} cells); the limit is {MAX_CELLS}.")
-    return [[None if _is_blank(v) else v for v in row] for row in raw.itertuples(index=False)]
+    return _Grid(rows=rows, numbers=numbers_)
 
 
 def _decode(raw: bytes, label: str) -> str:
@@ -194,8 +291,10 @@ def _choose_delimiter(text: str, extension: str) -> Optional[str]:
     The first (up to 10) non-empty lines decide: the first candidate (tab,
     ``;``, ``,``) that occurs equally often, at least once, outside quotes on
     each of them. A single-column file of decimal commas therefore stays whole.
-    When no candidate fits all lines, the first one found in the header line is
-    taken (a ragged table); a header without any separator means one column.
+    Two corrections: when that rule picks ``,`` but the header line has a tab or
+    ``;``, that one wins (``Çap, mm;Boy, mm``, even if a row ends in a stray
+    ``;``); and when no candidate fits all lines (a ragged table), the first one
+    found in the header is taken. A header without any separator means one column.
     """
     if extension == ".tsv":
         return "\t"
@@ -203,83 +302,156 @@ def _choose_delimiter(text: str, extension: str) -> Optional[str]:
     if not sample:
         return None
     unquoted = [_QUOTED.sub("", line) for line in sample]
+    chosen: Optional[str] = None
     for candidate in ("\t", ";", ","):
         counts = {line.count(candidate) for line in unquoted}
         if len(counts) == 1 and counts.pop() >= 1:
-            return candidate
-    # Ragged rows (too long or too short) break the equal-count test. If the
-    # header itself has a separator the file is a table, not a single column,
-    # and the rows are then checked against the header's width.
-    for candidate in ("\t", ";", ","):
-        if unquoted[0].count(candidate) >= 1:
-            return candidate
-    return None
+            chosen = candidate
+            break
+    if chosen is None or chosen == ",":
+        for candidate in ("\t", ";", ","):
+            if unquoted[0].count(candidate) >= 1:
+                return candidate
+    return chosen
 
 
-def _text_grid(raw: bytes, extension: str, label: str) -> list[list[Any]]:
+def _text_grid(raw: bytes, extension: str, label: str) -> _Grid:
     text = _decode(raw, label)
     delimiter = _choose_delimiter(text, extension)
     reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter or "\x1f")
-    grid: list[list[Any]] = []
+    rows: list[list[Any]] = []
+    numbers_: list[int] = []
     width: Optional[int] = None
+    previous_line = 0
     try:
         for row in reader:
-            if not row:  # a truly empty line
-                continue
+            start_line = previous_line + 1  # a quoted field may span lines: the record starts here
+            previous_line = reader.line_num
             cells = [c.strip() or None for c in row]
             if width is None:
-                width = len(cells)
+                if cells:
+                    width = len(cells)
+                    if width > MAX_COLUMNS:
+                        raise ValueError(f"{label} has more than {MAX_COLUMNS} columns.")
             elif len(cells) > width:
-                extra = cells[width:]
-                if any(c is not None for c in extra):
+                if any(c is not None for c in cells[width:]):
                     raise ValueError(
-                        f"Line {reader.line_num} of {label} has {len(cells)} values but the "
+                        f"Line {start_line} of {label} has {len(cells)} values but the "
                         f"header has {width}. Check for a separator inside a value that is not "
                         f"in quotes."
                     )
                 cells = cells[:width]
-            grid.append(cells)
-            if len(grid) * (width or 1) > MAX_CELLS:
+            rows.append(cells)  # an empty line stays as a blank row; the ends are trimmed later
+            numbers_.append(start_line)
+            if len(rows) > MAX_ROWS:
+                raise ValueError(f"{label} has more than {MAX_ROWS} rows.")
+            if len(rows) * (width or 1) > MAX_CELLS:
                 raise ValueError(f"{label} is too large; the limit is {MAX_CELLS} cells.")
     except csv.Error as exc:
         raise ValueError(f"Could not read {label}: {exc}") from None
+    grid = _Grid(rows=rows, numbers=numbers_, is_text=True, delimiter=delimiter)
+    _note_two_column_digits(grid, label)
     return grid
 
 
-def _convert_cell(value: Any, *, infer_numbers: bool) -> Any:
-    """Data cell: blank -> None, text numbers (decimal comma, or any when inferring) -> float."""
+def _note_two_column_digits(grid: _Grid, label: str) -> None:
+    """A two-column comma file of whole numbers may be one column of decimal commas."""
+    if grid.delimiter != ",":
+        return
+    filled = [r for r in grid.rows if any(c is not None for c in r)]
+    if not filled or len(filled[0]) != 2 or len(filled) < 2:
+        return
+    body = [c for r in filled[1:] for c in r if c is not None]
+    if body and all(_DIGITS_ONLY.match(c) for c in body):
+        grid.notes.append(
+            f"{label} was read as a comma-separated file with two columns "
+            f"('{filled[0][0]}' and '{filled[0][1]}'). If it is really one column of numbers "
+            "with decimal commas, use ';' as the separator or a decimal point."
+        )
+
+
+def _convert_cell(
+    value: Any,
+    *,
+    infer_numbers: bool,
+    decimal_comma: bool,
+    dot_check: bool,
+    seen: dict[str, list],
+) -> Any:
+    """Data cell: blank -> None; number-like text -> float.
+
+    A decimal comma is read only when ``decimal_comma``; with ``infer_numbers``
+    plain numbers in text are read as well. Cells that may be written either
+    way (``1,234`` and, with ``dot_check``, ``1.234``) are converted and
+    recorded in ``seen`` for one warning per column.
+    """
     if not isinstance(value, str):
         return value
     text = value.strip()
     if not text:
         return None
-    if _DECIMAL_COMMA.match(text):
-        return float(text.replace(",", "."))
-    if infer_numbers and _PLAIN_NUMBER.match(text):
-        return float(text)
+    if decimal_comma:
+        number = _parse_comma(text)
+        if number is not None:
+            if _COMMA_THREE.match(text):
+                entry = seen.setdefault("comma", [0, text])
+                entry[0] += 1
+            return number
+    if infer_numbers:
+        number = _parse_plain(text)
+        if number is not None:
+            if dot_check and _DOT_THREE.match(text):
+                entry = seen.setdefault("dot", [0, text])
+                entry[0] += 1
+            return number
     return text
 
 
-def _frame_from_grid(
-    grid: list[list[Any]], label: str, *, convert: bool, infer_numbers: bool
-) -> pd.DataFrame:
-    """Table from a grid whose first non-blank row is the header.
+def _ambiguity_warnings(column: str, seen: dict[str, list]) -> list[str]:
+    out = []
+    if "comma" in seen:
+        count, example = seen["comma"]
+        number = _parse_comma(example)
+        out.append(
+            f"Column '{column}': {count} cell(s) with a comma followed by exactly three digits "
+            f"(for example '{example}') were read as decimals ({number:g}). If the comma is a "
+            "thousands separator, these values are wrong: write the numbers without it."
+        )
+    if "dot" in seen:
+        count, example = seen["dot"]
+        out.append(
+            f"Column '{column}': {count} cell(s) with a point followed by exactly three digits "
+            f"(for example '{example}') were read as decimals ({_parse_plain(example):g}). If the "
+            "point is a thousands separator, these values are wrong: write the numbers without it."
+        )
+    return out
 
-    Leading and trailing blank rows are dropped, blank rows in between stay (a
-    blank row is a missing measurement for every characteristic). Columns with
-    neither a header nor any value are dropped. With ``convert`` the data cells
-    are converted by :func:`_convert_cell`; header text is never converted.
+
+def _frame_from_grid(
+    grid: _Grid, label: str, *, convert: bool, infer_numbers: bool
+) -> tuple[pd.DataFrame, list[str]]:
+    """Table from a grid whose first non-blank row is the header, and warnings.
+
+    Leading and trailing blank rows are dropped; blank rows in between stay (a
+    blank row is a missing measurement for every characteristic, in text files
+    as in Excel). Columns with neither a header nor any value are dropped. With
+    ``convert`` the data cells are converted by :func:`_convert_cell`; header
+    text is never converted. The physical row numbers of the data rows are kept
+    in ``frame.attrs["row_numbers"]``.
     """
+    rows, numbers_ = grid.rows, grid.numbers
     start = 0
-    while start < len(grid) and all(_is_blank(c) for c in grid[start]):
+    while start < len(rows) and all(_is_blank(c) for c in rows[start]):
         start += 1
-    end = len(grid)
-    while end > start and all(_is_blank(c) for c in grid[end - 1]):
+    end = len(rows)
+    while end > start and all(_is_blank(c) for c in rows[end - 1]):
         end -= 1
-    rows = grid[start:end]
+    rows, numbers_ = rows[start:end], numbers_[start:end]
     if not rows:
         raise ValueError(f"{label} contains no columns.")
     width = max(len(r) for r in rows)
+    if width > MAX_COLUMNS:
+        raise ValueError(f"{label} has more than {MAX_COLUMNS} columns.")
     rows = [list(r) + [None] * (width - len(r)) for r in rows]
 
     header, body = rows[0], rows[1:]
@@ -293,23 +465,34 @@ def _frame_from_grid(
     names = [_name_text(header[j]) or f"Unnamed: {j}" for j in keep]
     if not body:
         raise ValueError(f"{label} contains no data rows.")
-    data = {
-        position: [
-            _convert_cell(r[j], infer_numbers=infer_numbers) if convert else r[j] for r in body
+
+    warnings = list(grid.notes)
+    dot_check = grid.is_text and grid.delimiter in (";", "\t")
+    columns: dict[int, Any] = {}
+    for position, j in enumerate(keep):
+        if not convert:
+            columns[position] = pd.Series([r[j] for r in body], dtype=object)
+            continue
+        seen: dict[str, list] = {}
+        cells = [
+            _convert_cell(
+                r[j],
+                infer_numbers=infer_numbers,
+                decimal_comma=grid.decimal_comma,
+                dot_check=dot_check,
+                seen=seen,
+            )
+            for r in body
         ]
-        for position, j in enumerate(keep)
-    }
-    frame = pd.DataFrame(data, dtype=object)
+        warnings.extend(_ambiguity_warnings(names[position], seen))
+        if all(v is None or (isinstance(v, numbers.Real) and not isinstance(v, bool)) for v in cells):
+            columns[position] = np.array([np.nan if v is None else v for v in cells], dtype="float64")
+        else:
+            columns[position] = pd.Series(cells, dtype=object)
+    frame = pd.DataFrame(columns)
     frame.columns = names  # duplicates are kept on purpose; run_study reports them
-    if convert:  # all-number columns become float64; anything else stays as read
-        for column in range(frame.shape[1]):
-            cells = frame.iloc[:, column].tolist()
-            if all(
-                v is None or (isinstance(v, numbers.Real) and not isinstance(v, bool))
-                for v in cells
-            ):
-                frame.isetitem(column, pd.Series(cells, dtype="float64", index=frame.index))
-    return frame
+    frame.attrs["row_numbers"] = numbers_[1:]
+    return frame, warnings
 
 
 def _read_grid(
@@ -318,8 +501,7 @@ def _read_grid(
     label: str,
     *,
     sheet: Optional[str],
-    book: Optional[pd.ExcelFile] = None,
-) -> list[list[Any]]:
+) -> _Grid:
     extension = _extension(filename)
     if extension == ".xls":
         raise ValueError(
@@ -330,20 +512,20 @@ def _read_grid(
         _check_size(raw, label)
         return _text_grid(raw, extension, label)
     if extension in _EXCEL_EXTENSIONS:
-        if book is None:
-            _check_size(raw, label)
-            book = _open_workbook(raw, label)
-        names = [str(n) for n in book.sheet_names]
-        chosen = names[0] if sheet is None and names else _find_sheet(names, sheet or "")
-        if chosen is None:
-            raise ValueError(
-                f"Sheet '{sheet}' was not found in {label}. Available sheets: {_sheet_list(names)}."
-            )
-        return _excel_grid(book, chosen, f"sheet '{chosen}' of {label}")
-    raise ValueError(
-        f"Unsupported file type '{filename}'. Please use a CSV (.csv/.txt/.tsv) "
-        "or Excel (.xlsx/.xlsm) file."
-    )
+        _check_size(raw, label)
+        book = _open_workbook(raw, label)
+        try:
+            names = [str(n) for n in book.sheetnames]
+            chosen = names[0] if sheet is None and names else _find_sheet(names, sheet or "")
+            if chosen is None:
+                raise ValueError(
+                    f"Sheet '{sheet}' was not found in {label}. "
+                    f"Available sheets: {_sheet_list(names)}."
+                )
+            return _excel_grid(book, chosen, f"sheet '{chosen}' of {label}")
+        finally:
+            book.close()
+    raise _unsupported(filename)
 
 
 # ---------------------------------------------------------------------------
@@ -355,15 +537,17 @@ def read_table(data: bytes, filename: str, *, sheet: Optional[str] = None) -> pd
     Text files: the separator is found from the first lines (tab, ``;`` or
     ``,``; no separator at all means a single column), the encoding is UTF-8
     (with or without BOM), else Windows-1254. Column names are stripped.
-    Numbers written as text with a decimal comma (``12,5``) become numbers in
-    every cell. Excel: the first sheet unless ``sheet`` names another one
-    (case-insensitive).
+    Numbers written as text with a decimal comma (``12,5``) become numbers,
+    except in a comma-separated file, where such a cell stays text. Blank lines
+    between data lines stay as blank rows. Excel: the first sheet unless
+    ``sheet`` names another one (case-insensitive).
 
     Raises ``ValueError`` with a plain message for anything unreadable.
     """
     label = f"'{filename}'"
     grid = _read_grid(data, filename, label, sheet=sheet)
-    return _frame_from_grid(grid, label, convert=True, infer_numbers=True)
+    frame, _ = _frame_from_grid(grid, label, convert=True, infer_numbers=True)
+    return frame
 
 
 # ---------------------------------------------------------------------------
@@ -389,6 +573,7 @@ _HEADER_ALIASES = {
     "tol": ("tolerans", "tolerance", "tol"),
 }
 _HEADER_MAP = {_fold(alias): key for key, aliases in _HEADER_ALIASES.items() for alias in aliases}
+_TOLERANCE_KEYS = ("tol", "tol_plus", "tol_minus")
 
 _CHART_ALIASES = {
     "xbarr": ChartKind.XBAR_R,
@@ -400,14 +585,32 @@ _CHART_ALIASES = {
 
 
 def _map_header(raw: Any) -> Optional[str]:
+    """Which specification column a header is, or None.
+
+    A unit or note in brackets at the end (``LSL (mm)``, ``n [pcs]``) is
+    ignored. Signs in a tolerance header decide its kind, brackets included:
+    plus and minus together (``+/-``, ``±``) is the symmetric ``tol``, only a
+    plus is ``tol_plus``, only a minus ``tol_minus``.
+    """
     text = str(raw)
-    if "±" in text:  # a sign in the header means "plus or minus"
-        return "tol"
-    key = _HEADER_MAP.get(_fold(text))
-    if key == "tol":  # "Tol +" / "Tol -"
-        if "+" in text:
+    base = text
+    while True:
+        stripped = _BRACKET_SUFFIX.sub("", base)
+        if stripped == base or not stripped.strip():
+            break
+        base = stripped
+    plus = "+" in text
+    minus = "-" in text or "−" in text
+    both = "±" in text or (plus and minus)
+    key = _HEADER_MAP.get(_fold(base))
+    if key is None and not _fold(base) and both:
+        return "tol"  # a header that is only a sign mark, like "+/-"
+    if key in _TOLERANCE_KEYS:
+        if both:
+            return "tol"
+        if plus:
             return "tol_plus"
-        if "-" in text or "−" in text:
+        if minus:
             return "tol_minus"
     return key
 
@@ -422,13 +625,11 @@ def _number(value: Any) -> tuple[Optional[float], Optional[str]]:
         number = float(value)
         return (number, None) if math.isfinite(number) else (None, str(value))
     text = str(value).strip()
-    candidate = text[1:] if text.startswith("+") else text
-    if _DECIMAL_COMMA.match(candidate):
-        candidate = candidate.replace(",", ".")
-    if _PLAIN_NUMBER.match(candidate):
-        number = float(candidate)
-        if math.isfinite(number):
-            return number, None
+    number = _parse_comma(text)
+    if number is None:
+        number = _parse_plain(text)
+    if number is not None and math.isfinite(number):
+        return number, None
     return None, text
 
 
@@ -443,23 +644,35 @@ def _whole_number(value: Any) -> tuple[Optional[int], Optional[str]]:
     return int(number), None
 
 
+def _shown(value: Optional[float]) -> str:
+    return "none" if value is None else f"{value:g}"
+
+
 def parse_specs(
     frame: pd.DataFrame,
 ) -> tuple[tuple[CharacteristicSpec, ...], list[str], list[str]]:
     """Turn a specification table into specs, errors and warnings.
 
     Headers are recognised by a mapping (English and Turkish names; case,
-    punctuation and the Turkish ``İ``/``ı`` do not matter), see
-    ``_HEADER_ALIASES``. Besides the limits, a nominal with tolerance columns
-    gives the limits: ``USL = nominal + |plus tolerance|`` and ``LSL = nominal -
-    |minus tolerance|`` (a symmetric ``tol`` gives both); explicit ``lsl`` and
-    ``usl`` win. Numbers may be written with a decimal comma.
+    punctuation, a unit in brackets at the end and the Turkish ``İ``/``ı`` do
+    not matter), see ``_HEADER_ALIASES``. Numbers may be written with a decimal
+    comma.
+
+    With a nominal, tolerance columns give the limits the explicit ``lsl`` and
+    ``usl`` leave blank: ``USL = nominal + tol_plus`` (a signed deviation, may be
+    negative); ``LSL = nominal + tol_minus`` when ``tol_minus`` is 0 or negative
+    (signed) and ``nominal - tol_minus`` when it is positive (a size); a
+    symmetric ``tol`` gives ``nominal`` plus and minus ``|tol|``. A negative
+    ``tol_plus`` or a ``tol_minus`` written with an explicit ``+`` is reported as
+    a warning with the limits computed. Explicit limits win over a differing
+    tolerance, with a warning. Derived limits with ``LSL >= USL`` are a row error.
 
     A row with a problem comes back as a spec with ``error`` set (and is listed
     in ``errors``); it does not stop the others. When the ``characteristic``
     column is missing, no specs come back and ``errors`` says which headers were
-    found. Rows without a name are skipped. Row numbers count the header as row
-    1.
+    found. Rows without a name are skipped. Row numbers are the physical rows of
+    the file or sheet when the frame comes from this module (header row 1 when
+    the frame was built by hand).
     """
     errors: list[str] = []
     warnings: list[str] = []
@@ -485,18 +698,23 @@ def parse_specs(
         )
         return (), errors, warnings
 
+    physical = frame.attrs.get("row_numbers")
+    if not isinstance(physical, list) or len(physical) != len(frame):
+        physical = None
+
     def cell(row: Any, key: str) -> Any:
         return row[columns[key]] if key in columns else None
 
     specs: list[CharacteristicSpec] = []
     for index, row in enumerate(frame.itertuples(index=False, name=None)):
-        number = index + 2
+        number = physical[index] if physical else index + 2
         name = _name_text(cell(row, "characteristic"))
         if not name:
             if any(not _is_blank(v) for v in row):
                 warnings.append(f"Row {number}: has no characteristic name and was skipped.")
             continue
         problems: list[str] = []
+        row_warnings: list[str] = []
 
         def limit(key: str) -> Optional[float]:
             value, bad = _number(cell(row, key))
@@ -506,13 +724,61 @@ def parse_specs(
 
         lsl, usl, nominal = limit("lsl"), limit("usl"), limit("nominal")
         tol, tol_plus, tol_minus = limit("tol"), limit("tol_plus"), limit("tol_minus")
+
+        derived_usl = derived_lsl = None
         if nominal is not None:
-            plus = tol_plus if tol_plus is not None else tol
-            minus = tol_minus if tol_minus is not None else tol
-            if usl is None and plus is not None:
-                usl = nominal + abs(plus)
-            if lsl is None and minus is not None:
-                lsl = nominal - abs(minus)
+            if tol_plus is not None:
+                derived_usl = nominal + tol_plus
+            elif tol is not None:
+                derived_usl = nominal + abs(tol)
+            if tol_minus is not None:
+                derived_lsl = nominal + tol_minus if tol_minus <= 0 else nominal - tol_minus
+            elif tol is not None:
+                derived_lsl = nominal - abs(tol)
+        for label, explicit, derived in (("usl", usl, derived_usl), ("lsl", lsl, derived_lsl)):
+            if explicit is not None and derived is not None and not math.isclose(
+                explicit, derived, rel_tol=1e-9, abs_tol=1e-12
+            ):
+                row_warnings.append(
+                    f"Row {number}: {label} {_shown(explicit)} differs from nominal and tolerance "
+                    f"({_shown(derived)}); the explicit {label} was used."
+                )
+        used_derived = (usl is None and derived_usl is not None) or (
+            lsl is None and derived_lsl is not None
+        )
+        if usl is None:
+            usl = derived_usl
+        if lsl is None:
+            lsl = derived_lsl
+
+        minus_cell = cell(row, "tol_minus")
+        explicit_plus_sign = isinstance(minus_cell, str) and minus_cell.strip().startswith("+")
+        if used_derived and (
+            (tol_plus is not None and tol_plus < 0)
+            or (tol_minus is not None and tol_minus > 0 and explicit_plus_sign)
+        ):
+            row_warnings.append(
+                f"Row {number}: tolerances were read as deviations from the nominal "
+                f"(tol_plus is added to it; tol_minus is added when it is zero or negative, "
+                f"subtracted when positive); LSL {_shown(lsl)}, USL {_shown(usl)}."
+            )
+        if used_derived and lsl is not None and usl is not None and lsl >= usl:
+            problems.append(
+                f"the limits from nominal and tolerance are not valid: LSL {_shown(lsl)} is not "
+                f"below USL {_shown(usl)}."
+            )
+        if (
+            used_derived
+            and nominal is not None
+            and ((lsl is not None and nominal < lsl) or (usl is not None and nominal > usl))
+        ):
+            # A fit (shaft, hole): the nominal size lies outside the tolerance zone, so it
+            # cannot serve as a target inside the limits.
+            row_warnings.append(
+                f"Row {number}: nominal {_shown(nominal)} is outside the limits from its "
+                f"tolerances (LSL {_shown(lsl)}, USL {_shown(usl)}); it was not used as a target."
+            )
+            nominal = None
 
         size_value, bad = _whole_number(cell(row, "subgroup_size"))
         if bad is not None:
@@ -536,6 +802,7 @@ def parse_specs(
         message = f"Row {number}: " + " ".join(problems) if problems else None
         if message:
             errors.append(message)
+        warnings.extend(row_warnings)
         specs.append(
             CharacteristicSpec(
                 name=name,
@@ -573,12 +840,11 @@ def load_study(
 
     Never raises: when the study cannot be read, ``ok`` is False and ``error``
     explains why. Problems with single characteristics stay in ``specs`` and
-    ``warnings``.
+    ``warnings``, together with the warnings about numbers that could be read
+    in two ways.
     """
     try:
-        return _load_study(
-            data, filename, sheet, specs_data, specs_filename, specs_sheet
-        )
+        return _load_study(data, filename, sheet, specs_data, specs_filename, specs_sheet)
     except ValueError as exc:
         return StudyInput(ok=False, error=str(exc), source_name=filename)
     except Exception as exc:  # noqa: BLE001 - last guard: untrusted input must not crash the caller
@@ -597,40 +863,43 @@ def _load_study(
 ) -> StudyInput:
     label = f"'{filename}'"
     extension = _extension(filename)
-    spec_grid: Optional[list[list[Any]]] = None
+    spec_grid: Optional[_Grid] = None
     spec_label = ""
 
     if extension in _EXCEL_EXTENSIONS:
         _check_size(data, label)
         book = _open_workbook(data, label)
-        names = [str(n) for n in book.sheet_names]
-        spec_name = _find_sheet(names, specs_sheet)
-        if sheet is not None:
-            data_sheet = _find_sheet(names, sheet)
-            if data_sheet is None:
-                raise ValueError(
-                    f"Sheet '{sheet}' was not found in {label}. "
-                    f"Available sheets: {_sheet_list(names)}."
-                )
-        else:
-            skip = str(specs_sheet).strip().casefold()
-            data_sheet = next((n for n in names if n.strip().casefold() != skip), None)
-            if data_sheet is None:
-                raise ValueError(
-                    f"{label} has no data sheet: the only sheet is the specification sheet "
-                    f"'{specs_sheet}'. Available sheets: {_sheet_list(names)}."
-                )
-        data_label = f"sheet '{data_sheet}' of {label}"
-        grid = _excel_grid(book, data_sheet, data_label)
-        if specs_data is None:
-            if spec_name is None:
-                raise ValueError(
-                    f"The specification sheet '{specs_sheet}' was not found in {label}. "
-                    f"Available sheets: {_sheet_list(names)}. Add a sheet called "
-                    f"'{specs_sheet}' or give the specification table as a separate file."
-                )
-            spec_label = f"sheet '{spec_name}' of {label}"
-            spec_grid = _excel_grid(book, spec_name, spec_label)
+        try:
+            names = [str(n) for n in book.sheetnames]
+            spec_name = _find_sheet(names, specs_sheet)
+            if sheet is not None:
+                data_sheet = _find_sheet(names, sheet)
+                if data_sheet is None:
+                    raise ValueError(
+                        f"Sheet '{sheet}' was not found in {label}. "
+                        f"Available sheets: {_sheet_list(names)}."
+                    )
+            else:
+                skip = str(specs_sheet).strip().casefold()
+                data_sheet = next((n for n in names if n.strip().casefold() != skip), None)
+                if data_sheet is None:
+                    raise ValueError(
+                        f"{label} has no data sheet: the only sheet is the specification sheet "
+                        f"'{specs_sheet}'. Available sheets: {_sheet_list(names)}."
+                    )
+            data_label = f"sheet '{data_sheet}' of {label}"
+            grid = _excel_grid(book, data_sheet, data_label)
+            if specs_data is None:
+                if spec_name is None:
+                    raise ValueError(
+                        f"The specification sheet '{specs_sheet}' was not found in {label}. "
+                        f"Available sheets: {_sheet_list(names)}. Add a sheet called "
+                        f"'{specs_sheet}' or give the specification table as a separate file."
+                    )
+                spec_label = f"sheet '{spec_name}' of {label}"
+                spec_grid = _excel_grid(book, spec_name, spec_label)
+        finally:
+            book.close()
     elif extension in _TEXT_EXTENSIONS or extension == ".xls":
         data_label = label
         grid = _read_grid(data, filename, label, sheet=None)
@@ -640,16 +909,12 @@ def _load_study(
                 "file (CSV or Excel)."
             )
     else:
-        raise ValueError(
-            f"Unsupported file type '{filename}'. Please use a CSV (.csv/.txt/.tsv) "
-            "or Excel (.xlsx/.xlsm) file."
-        )
+        raise _unsupported(filename)
 
-    frame = _frame_from_grid(grid, data_label, convert=True, infer_numbers=True)
+    frame, data_warnings = _frame_from_grid(grid, data_label, convert=True, infer_numbers=True)
 
     if spec_grid is None:
-        spec_name_given = specs_filename or "the specification file"
-        spec_label = f"'{spec_name_given}'"
+        spec_label = f"'{specs_filename or 'the specification file'}'"
         spec_ext = _extension(specs_filename)
         if not spec_ext:  # no usable name: tell a workbook from text by its first bytes
             spec_ext = ".xlsx" if bytes(specs_data[:4]) == b"PK\x03\x04" else ".csv"
@@ -657,17 +922,22 @@ def _load_study(
         if spec_ext in _EXCEL_EXTENSIONS:
             _check_size(specs_data, spec_label)
             spec_book = _open_workbook(specs_data, spec_label)
-            spec_names = [str(n) for n in spec_book.sheet_names]
-            chosen = _find_sheet(spec_names, specs_sheet) or (spec_names[0] if spec_names else None)
-            if chosen is None:
-                raise ValueError(f"{spec_label} has no sheets.")
-            spec_label = f"sheet '{chosen}' of {spec_label}"
-            spec_grid = _excel_grid(spec_book, chosen, spec_label)
+            try:
+                spec_names = [str(n) for n in spec_book.sheetnames]
+                chosen = _find_sheet(spec_names, specs_sheet) or (
+                    spec_names[0] if spec_names else None
+                )
+                if chosen is None:
+                    raise ValueError(f"{spec_label} has no sheets.")
+                spec_label = f"sheet '{chosen}' of {spec_label}"
+                spec_grid = _excel_grid(spec_book, chosen, spec_label)
+            finally:
+                spec_book.close()
         else:
             spec_grid = _read_grid(specs_data, spec_file, spec_label, sheet=None)
 
     try:
-        spec_frame = _frame_from_grid(spec_grid, spec_label, convert=False, infer_numbers=False)
+        spec_frame, _ = _frame_from_grid(spec_grid, spec_label, convert=False, infer_numbers=False)
     except ValueError as exc:
         raise ValueError(f"The specification table is unusable: {exc}") from None
 
@@ -682,6 +952,6 @@ def _load_study(
         ok=True,
         frame=frame,
         specs=specs,
-        warnings=tuple(warnings + errors),
+        warnings=tuple(data_warnings + warnings + errors),
         source_name=filename,
     )

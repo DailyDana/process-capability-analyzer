@@ -213,9 +213,11 @@ class TestText:
         frame = read_table(_csv("a,b\n1.5,2\n2.5,3\n"), "d.csv")
         assert frame["a"].tolist() == [1.5, 2.5] and frame["b"].tolist() == [2.0, 3.0]
 
-    def test_quoted_decimal_comma_in_a_comma_csv(self):
+    def test_quoted_decimal_comma_in_a_comma_csv_stays_text(self):
+        # With "," as the separator a quoted "1,5" is not converted (review round 1, decision 1).
         frame = read_table(_csv('a,b\n"1,5",2\n"2,5",3\n'), "d.csv")
-        assert frame["a"].tolist() == [1.5, 2.5]
+        assert frame["a"].tolist() == ["1,5", "2,5"]
+        assert frame["b"].tolist() == [2.0, 3.0]
 
     def test_tab_separated(self):
         for name in ("d.tsv", "d.txt", "d.csv"):
@@ -247,11 +249,13 @@ class TestText:
     def test_blank_lines_and_blank_cells(self):
         text = "a;b\n\n1;2\n\n;3\n4;\n;;\n\n"
         frame = read_table(_csv(text), "d.csv")
-        # empty text lines vanish; rows made of separators are blank rows (the last one is trailing)
-        assert len(frame) == 3
-        column = frame["a"].tolist()
-        assert column[0] == 1.0 and np.isnan(column[1]) and column[2] == 4.0
-        assert frame["b"].tolist()[:2] == [2.0, 3.0] and np.isnan(frame["b"].tolist()[2])
+        # trailing blank rows are trimmed; the empty lines between data stay as blank rows
+        assert len(frame) == 5
+        a, b = frame["a"].tolist(), frame["b"].tolist()
+        assert [bool(np.isnan(v)) for v in a] == [True, False, True, True, False]
+        assert [v for v in a if not np.isnan(v)] == [1.0, 4.0]
+        assert [bool(np.isnan(v)) for v in b] == [True, False, True, False, True]
+        assert [v for v in b if not np.isnan(v)] == [2.0, 3.0]
 
     def test_column_names_are_stripped(self):
         frame = read_table(_csv("  Diameter ; Length\n1;2\n"), "d.csv")
@@ -632,3 +636,415 @@ class TestEndToEnd:
         assert cap.outcome.ok and length.outcome.ok
         assert len(cap.request.values) == 5          # one blank cell dropped
         assert len(length.request.values) == 5       # "abc" dropped
+
+
+# ---------------------------------------------------------------------------
+# Review round 1: no number is changed silently
+# ---------------------------------------------------------------------------
+def _single(study, name=None):
+    outcome = run_study(study.frame, study.specs, StudyOptions())
+    results = outcome.results if name is None else [r for r in outcome.results if r.spec.name == name]
+    return results[0]
+
+
+def _wave(n: int, base: float, step: float, mod: int = 11) -> list[float]:
+    return [round(base + step * ((i * 7) % mod), 4) for i in range(n)]
+
+
+class TestThousandsAndDecimals:
+    """Decisions 1, 2 and 10: comma files are not converted; ambiguous cells warn."""
+
+    US_MIXED = (
+        "Torque,Batch\n998,0\n\"1,002\",1\n\"1,005\",2\n999,3\n997,4\n\"1,001\",5\n1000,6\n"
+        "\"1,003\",7\n996,8\n999,9\n"
+    )
+
+    def test_us_style_thousands_in_a_comma_csv_are_not_divided(self):
+        study = load_study(
+            _csv(self.US_MIXED), "us_mixed.csv",
+            specs_data=_csv("characteristic,lsl,usl,subgroup_size,chart\nTorque,990,1010,1,imr\n"),
+            specs_filename="us_mixed_spec.csv",
+        )
+        assert study.ok, study.error
+        assert study.frame["Torque"].tolist()[1] == "1,002"          # left as text
+        result = _single(study)
+        values = result.request.values
+        assert 1.002 not in values and 1.005 not in values
+        assert sorted(values) == [996.0, 997.0, 998.0, 999.0, 999.0, 1000.0]
+        assert result.cleaning.report.n_input - result.cleaning.report.n_valid == 4   # the four "1,00x" texts
+        assert not any("read as decimals" in w for w in study.warnings)
+
+    def test_semicolon_file_converts_and_warns_once_per_column(self):
+        text = "Torque;Other\n1,234;1,5\n2,345;1,6\n998;1,7\n"
+        study = load_study(
+            _csv(text), "d.csv", specs_data=_csv("characteristic;usl\nTorque;5\n"),
+            specs_filename="s.csv",
+        )
+        assert study.ok
+        assert study.frame["Torque"].tolist() == [1.234, 2.345, 998.0]   # read as decimals
+        torque = [w for w in study.warnings if "Column 'Torque'" in w]
+        assert len(torque) == 1
+        assert "2 cell(s)" in torque[0] and "'1,234'" in torque[0] and "1.234" in torque[0]
+        assert not any("Column 'Other'" in w for w in study.warnings)
+
+    def test_dot_three_digits_in_a_semicolon_or_tab_file_warns_without_changing_value(self):
+        for sep in (";", "\t"):
+            text = f"T{sep}U\n1.234{sep}1\n2.5{sep}2\n"
+            study = load_study(
+                _csv(text), "d.csv", specs_data=_csv("characteristic;usl\nT;5\n"),
+                specs_filename="s.csv",
+            )
+            assert study.frame["T"].tolist() == [1.234, 2.5]
+            assert any("Column 'T'" in w and "'1.234'" in w and "point" in w for w in study.warnings)
+        comma = load_study(
+            _csv("T,U\n1.234,1\n2.5,2\n"), "d.csv", specs_data=_csv("characteristic;usl\nT;5\n"),
+            specs_filename="s.csv",
+        )
+        assert comma.frame["T"].tolist() == [1.234, 2.5]
+        assert not any("Column 'T'" in w for w in comma.warnings)
+
+    def test_excel_text_cell_with_three_digits_warns(self):
+        data = _xlsx({"Data": [["T"], ["1,234"], ["2,5"]], "Specs": [["characteristic", "usl"], ["T", 9]]})
+        study = load_study(data, "d.xlsx")
+        assert study.frame["T"].tolist() == [1.234, 2.5]
+        assert any("Column 'T'" in w and "1 cell(s)" in w for w in study.warnings)
+
+    def test_unambiguous_decimal_commas_do_not_warn(self):
+        study = load_study(
+            _csv("T;U\n1,5;1,25\n2,5;1,75\n"), "d.csv",
+            specs_data=_csv("characteristic;usl\nT;5\n"), specs_filename="s.csv",
+        )
+        assert study.warnings == ()
+
+    def test_sign_and_unicode_minus_in_data_cells(self):
+        frame = read_table(_csv("a;b\n+12,5;−12,5\n-3,5;−3.5\n+4.5;7\n"), "d.csv")
+        assert frame["a"].tolist() == [12.5, -3.5, 4.5]
+        assert frame["b"].tolist() == [-12.5, -3.5, 7.0]
+        excel = read_table(_xlsx({"S": [["a"], ["+12,5"], ["−12,5"]]}), "d.xlsx")
+        assert excel["a"].tolist() == [12.5, -12.5]
+        # comma file: the comma cell is still text
+        quoted = read_table(_csv('a,b\n"+12,5",1\n'), "d.csv")
+        assert quoted["a"].tolist() == ["+12,5"]
+
+    def test_signs_in_specification_cells(self):
+        (spec,), errors, _ = parse_specs(
+            _spec_frame("characteristic;lsl;usl;nominal\nA;−9,5;+10,5;+0\n")
+        )
+        assert errors == [] and (spec.lsl, spec.usl, spec.nominal) == (-9.5, 10.5, 0.0)
+
+
+class TestToleranceColumns:
+    """Decisions 3, 4, 5 and 11."""
+
+    def test_sign_headers(self):
+        mapping = {
+            "Tolerance (+/-)": "tol", "Tol (+/-)": "tol", "Tol. +/-": "tol", "Tolerans (±)": "tol",
+            "Tolerans ±": "tol", "Tol +-": "tol", "Tol +/−": "tol", "+/-": "tol", "±": "tol",
+            "Tol +": "tol_plus", "Tolerans (+)": "tol_plus",
+            "Tol -": "tol_minus", "Tol −": "tol_minus",
+            "Tolerans": "tol", "Tolerance": "tol",
+            "Üst Tolerans": "tol_plus", "Alt Tolerans": "tol_minus",
+        }
+        for header, key in mapping.items():
+            assert study_loader._map_header(header) == key, header
+
+    def test_unit_suffix_in_headers(self):
+        mapping = {
+            "LSL (mm)": "lsl", "USL [mm]": "usl", "n (adet)": "subgroup_size",
+            "Nominal (mm)": "nominal", "ASL (mm) [ölçü]": "lsl", "Karakteristik (adı)": "characteristic",
+            "Tolerans (mm)": "tol",
+        }
+        for header, key in mapping.items():
+            assert study_loader._map_header(header) == key, header
+        assert study_loader._map_header("(mm)") is None
+        text = "Karakteristik;ASL (mm);ÜSL [mm];Alt grup (adet)\nÇap;9,5;10,5;5\n"
+        (spec,), errors, warnings = parse_specs(_spec_frame(text))
+        assert errors == [] and warnings == []
+        assert (spec.lsl, spec.usl, spec.subgroup_size) == (9.5, 10.5, 5)
+
+    def test_plus_minus_header_is_symmetric_end_to_end(self):
+        data = "D\n" + "".join(f"{v}\n".replace(".", ",") for v in _wave(40, 10.0, 0.01))
+        results = {}
+        for header in ("Tolerance (+/-)", "Tolerans ±", "Tol. +/-"):
+            study = load_study(
+                _csv(data), "d.csv",
+                specs_data=_csv(f"characteristic;nominal;{header};n\nD;10,12;0,2;1\n"),
+                specs_filename="s.csv",
+            )
+            assert study.ok and study.warnings == (), (header, study.warnings)
+            (spec,) = study.specs
+            assert (spec.lsl, spec.usl) == pytest.approx((9.92, 10.32)), header
+            results[header] = _single(study)
+        explicit = load_study(
+            _csv(data), "d.csv",
+            specs_data=_csv("characteristic;lsl;usl;n\nD;9,92;10,32;1\n"), specs_filename="s.csv",
+        )
+        reference = _single(explicit)
+        for header, result in results.items():
+            assert result.status is reference.status, header
+            assert result.governing_index == pytest.approx(reference.governing_index), header
+        # the two-sided limit is what makes the process incapable: a one-sided USL would say capable
+        assert reference.status is not StudyStatus.CAPABLE
+
+    def test_signed_deviations_end_to_end(self):
+        # shaft 10 f7: upper deviation -0.013, lower -0.028 -> 9.972 .. 9.987
+        data = "Mil\n" + "".join(f"{v:.3f}\n".replace(".", ",") for v in _wave(40, 9.98, 0.001))
+        spec_text = "characteristic;nominal;Üst tolerans;Alt tolerans;n\nMil;10;-0,013;-0,028;1\n"
+        study = load_study(_csv(data), "m.csv", specs_data=_csv(spec_text), specs_filename="s.csv")
+        assert study.ok, study.error
+        (spec,) = study.specs
+        assert (spec.lsl, spec.usl) == pytest.approx((9.972, 9.987))
+        assert any("Row 2" in w and "LSL 9.972" in w and "USL 9.987" in w for w in study.warnings)
+        explicit = load_study(
+            _csv(data), "m.csv",
+            specs_data=_csv("characteristic;lsl;usl;n\nMil;9,972;9,987;1\n"), specs_filename="s.csv",
+        )
+        a, b = _single(study), _single(explicit)
+        assert a.status is b.status
+        assert a.governing_index == pytest.approx(b.governing_index)
+        assert a.governing_index < 0.5               # not the ~0.95 of limits 9.972 .. 10.013
+
+    def test_plain_positive_minus_tolerance_is_a_size(self):
+        (spec,), errors, warnings = parse_specs(_spec_frame(
+            "characteristic;nominal;tol_plus;tol_minus\nA;10;0,02;0,03\n"))
+        assert errors == [] and warnings == []
+        assert (spec.lsl, spec.usl) == pytest.approx((9.97, 10.02))
+
+    def test_zero_minus_tolerance_and_signed_cases(self):
+        # text cells, as the loader gets them from a specification file (the sign survives)
+        frame = pd.DataFrame({
+            "characteristic": ["A", "B", "C"],
+            "nominal": ["10", "10", "10"],
+            "tol_plus": ["0,02", "0,02", "0,02"],
+            "tol_minus": ["0", "-0,01", "+0,01"],
+        })
+        specs, errors, warnings = parse_specs(frame)
+        assert errors == []
+        assert [(s.lsl, s.usl) for s in specs] == [
+            pytest.approx((10.0, 10.02)), pytest.approx((9.99, 10.02)), pytest.approx((9.99, 10.02))]
+        assert len(warnings) == 1 and warnings[0].startswith("Row 4:")
+        assert "LSL 9.99" in warnings[0] and "USL 10.02" in warnings[0]
+
+    def test_specification_file_keeps_the_plus_sign(self):
+        data = _csv("A\n1\n2\n")
+        specs = _csv("characteristic;nominal;tol_plus;tol_minus\nA;10;0,02;+0,01\n")
+        study = load_study(data, "d.csv", specs_data=specs, specs_filename="s.csv")
+        assert study.specs[0].lsl == pytest.approx(9.99)
+        assert any(w.startswith("Row 2:") and "LSL 9.99" in w for w in study.warnings)
+
+    def test_nominal_outside_derived_limits_is_dropped_with_a_warning(self):
+        # a shaft fit: the nominal size lies outside the tolerance zone
+        (spec,), errors, warnings = parse_specs(pd.DataFrame({
+            "characteristic": ["Mil"], "nominal": ["10"], "tol_plus": ["-0,013"], "tol_minus": ["-0,028"]}))
+        assert errors == []
+        assert spec.nominal is None and (spec.lsl, spec.usl) == pytest.approx((9.972, 9.987))
+        assert any("nominal 10" in w and "outside" in w for w in warnings)
+        # explicit limits with a nominal outside them are the customer's contradiction: kept as given
+        (explicit,), _, _ = parse_specs(pd.DataFrame({
+            "characteristic": ["X"], "nominal": ["10"], "lsl": ["9,9"], "usl": ["9,95"]}))
+        assert explicit.nominal == 10.0
+
+    def test_inverted_derived_limits_are_a_row_error(self):
+        specs, errors, _ = parse_specs(_spec_frame(
+            "characteristic;nominal;tol_plus;tol_minus\nA;10;-0,5;0,1\nB;10;0,5;0,1\n"))
+        assert specs[0].error and "not below USL" in specs[0].error
+        assert errors == [specs[0].error] and specs[1].error is None
+        assert specs[0].name == "A" and len(specs) == 2
+
+    def test_explicit_limit_conflicting_with_tolerance_wins_with_a_warning(self):
+        specs, errors, warnings = parse_specs(_spec_frame(
+            "characteristic;nominal;lsl;usl;tol\n"
+            "A;10;9;;0,5\n"              # lsl differs (9.5): explicit used, usl derived
+            "B;10;9,5;10,5;0,5\n"        # same: no warning
+        ))
+        assert errors == []
+        assert (specs[0].lsl, specs[0].usl) == (9.0, pytest.approx(10.5))
+        assert (specs[1].lsl, specs[1].usl) == (9.5, 10.5)
+        assert len(warnings) == 1 and warnings[0].startswith("Row 2:") and "lsl" in warnings[0]
+        assert "9" in warnings[0] and "9.5" in warnings[0]
+
+
+class TestBlankRows:
+    """Decision 6: a blank line between data is a blank row, as in Excel."""
+
+    VALUES = [10.0, 10.07, 10.03, 10.1, 10.06, 10.02, 10.09, None, 10.05, 10.01, 10.08, 10.04,
+              10.0, 10.07, 10.03, 10.1, 10.06, 10.02, 10.09, 10.05, 10.01, 10.08, 10.04, 10.0, 10.02]
+    SPEC = "characteristic;lsl;usl;subgroup_size;chart\nD;9,8;10,3;5;xbar_r\n"
+
+    def _csv_text(self):
+        return "D\n" + "".join("\n" if v is None else f"{v}\n" for v in self.VALUES)
+
+    def test_csv_and_excel_give_identical_subgroups(self):
+        from_csv = load_study(
+            _csv(self._csv_text()), "blank_row.csv", specs_data=_csv(self.SPEC), specs_filename="s.csv"
+        )
+        from_xlsx = load_study(
+            _xlsx({"Data": [["D"]] + [[v] for v in self.VALUES], "Specs": [
+                ["characteristic", "lsl", "usl", "subgroup_size", "chart"],
+                ["D", 9.8, 10.3, 5, "xbar_r"]]}),
+            "blank_row.xlsx",
+        )
+        assert from_csv.ok and from_xlsx.ok
+        assert len(from_csv.frame) == len(from_xlsx.frame) == 25
+        a, b = _single(from_csv), _single(from_xlsx)
+        assert a.request == b.request
+        assert a.dropped_subgroups == b.dropped_subgroups
+        assert a.dropped_subgroups and a.dropped_subgroups[0] == (5, 9)   # the block with the blank
+        assert len(a.request.values) == 20
+        assert a.governing_index == pytest.approx(b.governing_index)
+
+    def test_leading_and_trailing_blank_lines_are_trimmed(self):
+        frame = read_table(_csv("\n\nD\n1\n2\n\n3\n\n\n"), "d.csv")
+        assert list(frame.columns) == ["D"]
+        assert [bool(np.isnan(v)) for v in frame["D"]] == [False, False, True, False]
+
+    def test_blank_line_between_two_columns_of_data(self):
+        frame = read_table(_csv("a;b\n1;2\n\n3;4\n"), "d.csv")
+        assert len(frame) == 3 and bool(np.isnan(frame["a"][1])) and bool(np.isnan(frame["b"][1]))
+
+
+class TestPhysicalRowNumbers:
+    """Decision 7."""
+
+    def test_csv_with_blank_lines(self):
+        text = "characteristic;lsl;usl\n\nA;9;10\n\nB;abc;10\n"
+        (a, b), errors, _ = parse_specs(read_table(_csv(text), "s.csv"))
+        assert a.error is None
+        assert b.error == "Row 5: lsl 'abc' is not a number." and errors == [b.error]
+
+    def test_csv_blank_lines_before_the_header(self):
+        text = "\n\ncharacteristic;lsl;usl\nA;x;10\n"
+        (a,), errors, _ = parse_specs(read_table(_csv(text), "s.csv"))
+        assert a.error == "Row 4: lsl 'x' is not a number."
+
+    def test_multi_line_quoted_record_counts_where_it_starts(self):
+        text = 'characteristic;lsl;usl\n"A\nsecond line";9;10\nB;abc;10\n'
+        (a, b), errors, _ = parse_specs(read_table(_csv(text), "s.csv"))
+        assert a.error is None and b.error == "Row 4: lsl 'abc' is not a number."
+
+    def test_excel_sheet_row_numbers(self):
+        for rows, expected in (
+            ([[None], [None], ["characteristic", "lsl"], ["A", 1], [None, None], ["B", "abc"]], 6),
+            ([["characteristic", "lsl"], ["A", 1], [None, None], ["B", "abc"]], 4),
+        ):
+            data = _xlsx({"Data": _data_rows(), "Specs": rows})
+            study = load_study(data, "d.xlsx")
+            bad = [s for s in study.specs if s.error]
+            assert len(bad) == 1 and bad[0].error == f"Row {expected}: lsl 'abc' is not a number."
+
+    def test_nameless_row_warning_uses_the_physical_row(self):
+        text = "characteristic;usl\n\nA;1\n;5\n"
+        _, _, warnings = parse_specs(read_table(_csv(text), "s.csv"))
+        assert warnings == ["Row 4: has no characteristic name and was skipped."]
+
+    def test_data_line_error_uses_the_physical_line(self):
+        with pytest.raises(ValueError, match="Line 4 of"):
+            read_table(_csv("a;b\n1;2\n\n1;2;3\n"), "d.csv")
+
+
+class TestDelimiterChoice:
+    """Decision 8."""
+
+    def test_semicolon_header_beats_equal_comma_counts(self):
+        text = (
+            "Çap, mm;Boy, mm\n12,5;12,6\n13,7;13,3;\n11,6;12,4\n12,9;11,8\n13,1;12,2\n"
+        )
+        study = load_study(
+            _csv(text), "ragged.csv", specs_data=_csv("characteristic;lsl;usl\nÇap, mm;10;15\n"),
+            specs_filename="s.csv",
+        )
+        assert study.ok, study.error
+        assert list(study.frame.columns) == ["Çap, mm", "Boy, mm"]
+        assert study.frame["Çap, mm"].tolist() == [12.5, 13.7, 11.6, 12.9, 13.1]
+        assert _single(study).request is not None
+
+    def test_two_column_whole_numbers_with_a_comma_warn(self):
+        text = "Çap,mm\n" + "".join(f"{v},{w}\n" for v, w in ((12, 5), (13, 7), (11, 6), (12, 9)))
+        study = load_study(
+            _csv(text), "k1b.csv", specs_data=_csv("characteristic;lsl;usl\nÇap;10;15\n"),
+            specs_filename="s.csv",
+        )
+        assert study.ok
+        assert list(study.frame.columns) == ["Çap", "mm"]
+        warning = next(w for w in study.warnings if "two columns" in w)
+        assert "'Çap'" in warning and "'mm'" in warning and "decimal commas" in warning
+
+    def test_no_such_warning_for_other_comma_files(self):
+        for text in ("a,b\n1.5,2\n2,3\n", "a,b,c\n1,2,3\n4,5,6\n", "a,b\n1,x\n2,y\n", "a;b\n1;2\n"):
+            study = load_study(
+                _csv(text), "d.csv", specs_data=_csv("characteristic;usl\na;5\n"),
+                specs_filename="s.csv",
+            )
+            assert not any("two columns" in w for w in study.warnings), text
+
+    def test_single_column_stays_single(self):
+        frame = read_table(_csv("Çap\n12,5\n13,7\n"), "d.csv")
+        assert list(frame.columns) == ["Çap"] and frame["Çap"].tolist() == [12.5, 13.7]
+
+
+class TestSizeLimitsAreEnforcedWhileReading:
+    """Decision 9. The limits are lowered in the test; no big file is made."""
+
+    def _sparse_workbook(self, rows: int, columns: int) -> bytes:
+        book = Workbook()
+        sheet = book.active
+        sheet.title = "Data"
+        sheet["A1"] = "x"
+        sheet.cell(row=rows, column=columns, value=1)       # far corner: huge declared range
+        buffer = io.BytesIO()
+        book.save(buffer)
+        return buffer.getvalue()
+
+    def test_sparse_sheet_is_stopped_early_with_small_memory(self, monkeypatch):
+        import time
+        import tracemalloc
+
+        blob = self._sparse_workbook(12_000, 1_000)
+        assert len(blob) < 20_000                                 # a tiny file, 12 M cells declared
+        monkeypatch.setattr(study_loader, "MAX_CELLS", 200_000)
+        tracemalloc.start()
+        started = time.perf_counter()
+        study = load_study(blob, "sparse.xlsx", specs_data=_csv("characteristic\nx\n"),
+                           specs_filename="s.csv")
+        elapsed = time.perf_counter() - started
+        peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        assert not study.ok and "too large" in study.error and "200000" in study.error
+        assert peak < 40 * 1024 * 1024, peak
+        assert elapsed < 10
+
+    def test_limit_applies_to_a_specification_sheet_too(self, monkeypatch):
+        monkeypatch.setattr(study_loader, "MAX_CELLS", 5_000)
+        book = Workbook()
+        data = book.active
+        data.title = "Data"
+        data.append(["x"])
+        data.append([1])
+        specs = book.create_sheet("Specs")
+        specs["A1"] = "characteristic"
+        specs.cell(row=100, column=100, value="far")
+        buffer = io.BytesIO()
+        book.save(buffer)
+        study = load_study(buffer.getvalue(), "d.xlsx")
+        assert not study.ok and "too large" in study.error and "Specs" in study.error
+
+    def test_wide_excel_sheet_column_limit(self, monkeypatch):
+        monkeypatch.setattr(study_loader, "MAX_COLUMNS", 20)
+        blob = _xlsx({"Data": [[f"c{i}" for i in range(30)], list(range(30))]})
+        with pytest.raises(ValueError, match="more than 20 columns"):
+            read_table(blob, "w.xlsx")
+
+    def test_wide_text_table_column_and_row_limits(self, monkeypatch):
+        monkeypatch.setattr(study_loader, "MAX_COLUMNS", 20)
+        wide = ";".join(f"c{i}" for i in range(30)) + "\n" + ";".join("1" for _ in range(30)) + "\n"
+        with pytest.raises(ValueError, match="more than 20 columns"):
+            read_table(_csv(wide), "w.csv")
+        monkeypatch.setattr(study_loader, "MAX_ROWS", 10)
+        with pytest.raises(ValueError, match="more than 10 rows"):
+            read_table(_csv("a\n" + "1\n" * 30), "t.csv")
+
+    def test_default_limits_accept_a_normal_wide_table(self):
+        names = [f"c{i}" for i in range(1_500)]
+        text = ";".join(names) + "\n" + "\n".join(";".join("1,5" for _ in names) for _ in range(5)) + "\n"
+        frame = read_table(_csv(text), "w.csv")
+        assert frame.shape == (5, 1_500) and frame["c7"].tolist() == [1.5] * 5
