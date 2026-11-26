@@ -67,7 +67,7 @@ _COMMA_THREE = re.compile(r"^\s*[+\-−]?\d{1,3},\d{3}\s*$")
 #: ... a decimal point followed by exactly three digits (in a ';' or tab file).
 _DOT_THREE = re.compile(r"^\s*[+\-−]?\d{1,3}\.\d{3}\s*$")
 _UNSIGNED_NUMBER = re.compile(_UNSIGNED)
-_DIGITS_ONLY = re.compile(r"^\d+$")
+_DIGITS_ONLY = re.compile(r"^[+\-−]?\d+$")
 _QUOTED = re.compile(r'"[^"]*"')
 _BRACKET_SUFFIX = re.compile(r"\s*[(\[][^()\[\]]*[)\]]\s*$")
 
@@ -231,16 +231,20 @@ def _open_workbook(raw: bytes, label: str):
 def _excel_grid(book, sheet: str, label: str) -> _Grid:
     """Cells of one sheet, row by row, stopping as soon as a size limit is passed.
 
-    The limits count every cell the sheet declares, padding included, so a
-    sparse sheet with two filled cells and a far-away corner is stopped long
-    before it can fill the memory. Each stored row is trimmed of its trailing
-    blanks.
+    The size the file declares for the sheet (its ``<dimension>``) is not
+    trusted: it is reset, so rows come with the length they really have, and
+    cells beyond a too small declaration are read too. Every row read counts
+    towards the cell limit, and each stored row is trimmed of its trailing
+    blanks; the padded size (rows times the widest row) is checked again
+    before a table is built, see :func:`_frame_from_grid`.
     """
     rows: list[list[Any]] = []
     numbers_: list[int] = []
     total = 0
     try:
-        for number, raw_row in enumerate(book[sheet].iter_rows(min_row=1, values_only=True), 1):
+        worksheet = book[sheet]
+        worksheet.reset_dimensions()
+        for number, raw_row in enumerate(worksheet.iter_rows(min_row=1, values_only=True), 1):
             total += len(raw_row)
             if total > MAX_CELLS:
                 raise ValueError(
@@ -482,6 +486,11 @@ def _frame_from_grid(
     width = max(len(r) for r in rows)
     if width > MAX_COLUMNS:
         raise ValueError(f"{label} has more than {MAX_COLUMNS} columns.")
+    if len(rows) * width > MAX_CELLS:  # checked before the rows are padded to the full width
+        raise ValueError(
+            f"{label} is too large: {len(rows)} rows by {width} columns is more than "
+            f"{MAX_CELLS} cells."
+        )
     rows = [list(r) + [None] * (width - len(r)) for r in rows]
 
     header, body = rows[0], rows[1:]
@@ -497,7 +506,8 @@ def _frame_from_grid(
         raise ValueError(f"{label} contains no data rows.")
 
     warnings = list(grid.notes)
-    dot_check = grid.is_text and grid.delimiter in (";", "\t")
+    # a point may be a thousands separator wherever a comma may be a decimal mark
+    dot_check = grid.decimal_comma
     columns: dict[int, Any] = {}
     for position, j in enumerate(keep):
         if not convert:
@@ -522,6 +532,7 @@ def _frame_from_grid(
     frame = pd.DataFrame(columns)
     frame.columns = names  # duplicates are kept on purpose; run_study reports them
     frame.attrs["row_numbers"] = numbers_[1:]
+    frame.attrs["decimal_comma"] = grid.decimal_comma
     return frame, warnings
 
 
@@ -614,13 +625,37 @@ _CHART_ALIASES = {
 }
 
 
+def _sign_marks(text: str) -> tuple[bool, bool]:
+    """Plus and minus markers in a header: ``(plus, minus)``.
+
+    ``±`` is both. A ``+``, ``-`` or U+2212 counts unless it sits between a letter
+    or digit on each side: that is a hyphen inside a word or a unit
+    (``Üst-Tolerans``, ``(N-m)``), not a sign. ``+/-``, ``Tol -``, ``-Tol``, ``Tol-``
+    and ``(+)`` are signs.
+    """
+    plus = minus = "±" in text
+    for index, char in enumerate(text):
+        if char not in _SIGNS:
+            continue
+        before = text[index - 1] if index else ""
+        after = text[index + 1] if index + 1 < len(text) else ""
+        if before.isalnum() and after.isalnum():
+            continue
+        if char == "+":
+            plus = True
+        else:
+            minus = True
+    return plus, minus
+
+
 def _map_header(raw: Any) -> Optional[str]:
     """Which specification column a header is, or None.
 
     A unit or note in brackets at the end (``LSL (mm)``, ``n [pcs]``) is
-    ignored. Signs in a tolerance header decide its kind, brackets included:
-    plus and minus together (``+/-``, ``±``) is the symmetric ``tol``, only a
-    plus is ``tol_plus``, only a minus ``tol_minus``.
+    ignored. Signs decide the side only of the plain tolerance (``tol``): plus
+    and minus together (``+/-``, ``±``) keep it symmetric, a lone plus makes it
+    ``tol_plus``, a lone minus ``tol_minus``. The named aliases (upper, lower,
+    plus, minus) keep their own side whatever signs the header has.
     """
     text = str(raw)
     base = text
@@ -629,24 +664,24 @@ def _map_header(raw: Any) -> Optional[str]:
         if stripped == base or not stripped.strip():
             break
         base = stripped
-    plus = "+" in text
-    minus = "-" in text or "−" in text
-    both = "±" in text or (plus and minus)
+    plus, minus = _sign_marks(text)
     key = _HEADER_MAP.get(_fold(base))
-    if key is None and not _fold(base) and both:
+    if key is None and not _fold(base) and plus and minus:
         return "tol"  # a header that is only a sign mark, like "+/-"
-    if key in _TOLERANCE_KEYS:
-        if both:
-            return "tol"
-        if plus:
+    if key == "tol":
+        if plus and not minus:
             return "tol_plus"
-        if minus:
+        if minus and not plus:
             return "tol_minus"
     return key
 
 
-def _number(value: Any) -> tuple[Optional[float], Optional[str]]:
-    """A limit cell as a number: ``(value, None)``, ``(None, None)`` when blank, ``(None, text)`` if bad."""
+def _number(value: Any, decimal_comma: bool = True) -> tuple[Optional[float], Optional[str]]:
+    """A limit cell as a number: ``(value, None)``, ``(None, None)`` when blank, ``(None, text)`` if bad.
+
+    Text with a decimal comma is a number only when ``decimal_comma``; in a
+    comma-separated file ``"1,000"`` may be a thousand.
+    """
     if _is_blank(value):
         return None, None
     if isinstance(value, bool):
@@ -655,7 +690,7 @@ def _number(value: Any) -> tuple[Optional[float], Optional[str]]:
         number = float(value)
         return (number, None) if math.isfinite(number) else (None, str(value))
     text = str(value).strip()
-    number = _parse_comma(text)
+    number = _parse_comma(text) if decimal_comma else None
     if number is None:
         number = _parse_plain(text)
     if number is not None and math.isfinite(number):
@@ -663,8 +698,8 @@ def _number(value: Any) -> tuple[Optional[float], Optional[str]]:
     return None, text
 
 
-def _whole_number(value: Any) -> tuple[Optional[int], Optional[str]]:
-    number, bad = _number(value)
+def _whole_number(value: Any, decimal_comma: bool = True) -> tuple[Optional[int], Optional[str]]:
+    number, bad = _number(value, decimal_comma)
     if bad is not None:
         return None, bad
     if number is None:
@@ -728,6 +763,7 @@ def parse_specs(
         )
         return (), errors, warnings
 
+    decimal_comma = bool(frame.attrs.get("decimal_comma", True))
     physical = frame.attrs.get("row_numbers")
     if not isinstance(physical, list) or len(physical) != len(frame):
         physical = None
@@ -747,9 +783,16 @@ def parse_specs(
         row_warnings: list[str] = []
 
         def limit(key: str) -> Optional[float]:
-            value, bad = _number(cell(row, key))
+            value, bad = _number(cell(row, key), decimal_comma)
             if bad is not None:
-                problems.append(f"{key} '{bad}' is not a number.")
+                if not decimal_comma and _DECIMAL_COMMA.match(bad):
+                    problems.append(
+                        f"{key} '{bad}' is not read as a number in a comma-separated file "
+                        "(the comma may be a thousands separator): write it with a decimal "
+                        "point, or use ';' as the separator."
+                    )
+                else:
+                    problems.append(f"{key} '{bad}' is not a number.")
             return value
 
         lsl, usl, nominal = limit("lsl"), limit("usl"), limit("nominal")
@@ -810,7 +853,7 @@ def parse_specs(
             )
             nominal = None
 
-        size_value, bad = _whole_number(cell(row, "subgroup_size"))
+        size_value, bad = _whole_number(cell(row, "subgroup_size"), decimal_comma)
         if bad is not None:
             problems.append(f"subgroup_size '{bad}' must be a whole number of at least 1.")
 
@@ -982,6 +1025,68 @@ def _load_study(
         ok=True,
         frame=frame,
         specs=specs,
-        warnings=tuple(data_warnings + warnings + errors),
+        warnings=tuple(data_warnings + warnings + errors + _scale_warnings(frame, specs)),
         source_name=filename,
     )
+
+
+#: How many times farther than a limit the median of a column may lie before the
+#: loader suspects a thousands separator or a unit mix-up.
+_SCALE_FACTOR = 100
+
+
+def _column_median(frame: pd.DataFrame, position: int) -> Optional[float]:
+    values = [
+        float(v)
+        for v in frame.iloc[:, position].tolist()
+        if isinstance(v, numbers.Real) and not isinstance(v, bool) and math.isfinite(float(v))
+    ]
+    if not values:
+        return None
+    values.sort()
+    middle = len(values) // 2
+    return values[middle] if len(values) % 2 else (values[middle - 1] + values[middle]) / 2
+
+
+def _far_apart(a: float, b: float) -> bool:
+    """Whether two non-zero numbers differ in magnitude by more than the scale factor."""
+    big, small = max(abs(a), abs(b)), min(abs(a), abs(b))
+    return big / small > _SCALE_FACTOR
+
+
+def _scale_warnings(frame: pd.DataFrame, specs: tuple[CharacteristicSpec, ...]) -> list[str]:
+    """Warn when a column's median lies absurdly far outside its characteristic's limits.
+
+    Only for a characteristic with a valid specification row and exactly one
+    data column of that name; anything else stays silent. The median being 100
+    times beyond a limit, on the side where it breaks that limit (above the
+    USL, below the LSL), usually means a thousands separator was read as a
+    decimal mark, or the unit differs. Data far inside a one-sided limit (a
+    flatness far below its USL) is normal and not flagged. Values are never
+    changed.
+    """
+    positions: dict[str, list[int]] = {}
+    for position, column in enumerate(frame.columns):
+        positions.setdefault(str(column).strip(), []).append(position)
+    out: list[str] = []
+    seen: set[str] = set()
+    for spec in specs:
+        name = str(spec.name).strip()
+        first = name not in seen
+        seen.add(name)
+        if not first or spec.error or len(positions.get(name, [])) != 1:
+            continue
+        median = _column_median(frame, positions[name][0])
+        if median is None or median == 0:
+            continue
+        lsl, usl = spec.lsl, spec.usl
+        above = usl is not None and usl != 0 and median > usl and _far_apart(median, usl)
+        below = lsl is not None and lsl != 0 and median < lsl and _far_apart(median, lsl)
+        if above or below:
+            out.append(
+                f"Column '{name}': the median of the measurements ({median:g}) is more than "
+                f"{_SCALE_FACTOR} times beyond the specification limits (LSL {_shown(lsl)}, "
+                f"USL {_shown(usl)}). A thousands separator read as a decimal mark, or a "
+                "different unit, may be the cause; the values were not changed."
+            )
+    return out

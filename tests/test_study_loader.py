@@ -1090,3 +1090,258 @@ class TestSizeLimitsAreEnforcedWhileReading:
         text = ";".join(names) + "\n" + "\n".join(";".join("1,5" for _ in names) for _ in range(5)) + "\n"
         frame = read_table(_csv(text), "w.csv")
         assert frame.shape == (5, 1_500) and frame["c7"].tolist() == [1.5] * 5
+
+
+# ---------------------------------------------------------------------------
+# Review round 2
+# ---------------------------------------------------------------------------
+TOLERANCE_HEADERS = [
+    # decision 13: a hyphen inside a word or a unit is not a sign; the alias keeps its own side
+    ("Üst-Tolerans", "tol_plus"), ("Üst-Tol", "tol_plus"), ("Tol-Plus", "tol_plus"),
+    ("Artı-Tolerans", "tol_plus"), ("Üst Tolerans (lbf-in)", "tol_plus"),
+    ("Alt-Tolerans", "tol_minus"), ("Eksi-Tolerans", "tol_minus"),
+    ("Tolerance (N-m)", "tol"), ("Tolerance (lbf-in)", "tol"),
+    # headers that worked in round 1 stay as they were
+    ("Tol +/-", "tol"), ("Tol. (±)", "tol"), ("Tolerans +/−", "tol"), ("Tol (+/-) [mm]", "tol"),
+    ("Tolerance (+/-)", "tol"), ("+/-", "tol"), ("±", "tol"),
+    ("+Tol", "tol_plus"), ("Tolerance (+)", "tol_plus"), ("Tol +", "tol_plus"),
+    ("-Tol", "tol_minus"), ("Tol-", "tol_minus"), ("Alt Tol (-)", "tol_minus"),
+    ("Tol −", "tol_minus"), ("Tolerans", "tol"), ("Üst Tolerans", "tol_plus"),
+]
+
+
+@pytest.mark.parametrize("header,key", TOLERANCE_HEADERS)
+def test_tolerance_header_mapping(header, key):
+    assert study_loader._map_header(header) == key
+
+
+class TestHyphenInToleranceHeaders:
+    DATA = _csv("D\n" + "".join(f"{v}\n".replace(".", ",") for v in _wave(40, 10.0, 0.01)))
+
+    def _limits(self, header_row: str, values_row: str):
+        study = load_study(
+            self.DATA, "d.csv",
+            specs_data=_csv(f"characteristic;nominal;{header_row};n\nD;10;{values_row};1\n"),
+            specs_filename="s.csv",
+        )
+        assert study.ok, study.error
+        return study, (study.specs[0].lsl, study.specs[0].usl)
+
+    def test_hyphenated_upper_tolerance_is_the_upper_side(self):
+        study, limits = self._limits("Üst-Tolerans;Alt Tolerans", "0,08;0,2")
+        assert limits == pytest.approx((9.8, 10.08))
+        assert study.warnings == ()
+        study, limits = self._limits("Tol-Plus;Tol-Minus", "0,08;0,2")
+        assert limits == pytest.approx((9.8, 10.08))
+
+    def test_unit_hyphen_does_not_make_a_symmetric_tolerance_one_sided(self):
+        for header in ("Tolerance (N-m)", "Tolerance (lbf-in)"):
+            study, limits = self._limits(header, "0,2")
+            assert limits == pytest.approx((9.8, 10.2)), header
+            assert study.warnings == ()
+
+
+class TestExcelDeclaredDimension:
+    """Decision 14: the declared <dimension> is not trusted."""
+
+    @staticmethod
+    def _with_dimension(blob: bytes, ref: str, sheet_file: str = "xl/worksheets/sheet1.xml") -> bytes:
+        import re
+        import zipfile
+
+        out = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(blob)) as src, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as dst:
+            for info in src.infolist():
+                content = src.read(info.filename)
+                if info.filename == sheet_file:
+                    text = content.decode("utf-8")
+                    patched = re.sub(r'<dimension ref="[^"]*"\s*/>', f'<dimension ref="{ref}"/>', text)
+                    assert patched != text or f'ref="{ref}"' in text
+                    content = patched.encode("utf-8")
+                dst.writestr(info, content)
+        return out.getvalue()
+
+    def _workbook(self) -> bytes:
+        rows = [["A", "B", "C"]] + [[i, _readings(3, 10.0, 0.05, 40)[i], 5.0 + i] for i in range(40)]
+        specs = [["characteristic", "usl"], ["B", 11], ["C", 100]]
+        return _xlsx({"Data": rows, "Specs": specs})
+
+    def test_declared_dimension_smaller_than_the_data_is_ignored(self):
+        for ref in ("A1:B21", "A1", "A1:C41"):
+            blob = self._with_dimension(self._workbook(), ref)
+            study = load_study(blob, "d.xlsx")
+            assert study.ok, (ref, study.error)
+            assert study.frame.shape == (40, 3), ref
+            assert study.frame["C"].tolist()[-1] == 44.0, ref
+            result = _single(study, "B")
+            assert len(result.request.values) == 40, ref
+
+    def test_declared_dimension_on_the_specification_sheet(self):
+        blob = self._with_dimension(self._workbook(), "A1", "xl/worksheets/sheet2.xml")
+        study = load_study(blob, "d.xlsx")
+        assert study.ok and [s.name for s in study.specs] == ["B", "C"]
+
+    def test_sparse_sheet_is_still_refused_before_padding(self, monkeypatch):
+        import tracemalloc
+
+        book = Workbook()
+        sheet = book.active
+        sheet.title = "Data"
+        sheet["A1"] = "x"
+        sheet.cell(row=12_000, column=1_000, value=1)
+        buffer = io.BytesIO()
+        book.save(buffer)
+        monkeypatch.setattr(study_loader, "MAX_CELLS", 200_000)
+        tracemalloc.start()
+        study = load_study(buffer.getvalue(), "s.xlsx", specs_data=_csv("characteristic\nx\n"),
+                           specs_filename="s.csv")
+        peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        assert not study.ok and "too large" in study.error and "200000" in study.error
+        assert peak < 40 * 1024 * 1024, peak
+
+
+class TestCommaSpecificationFile:
+    """Decision 15."""
+
+    def test_quoted_thousands_style_limit_in_a_comma_csv_is_a_row_error(self):
+        data = _csv("Torque\n" + "".join(f"{v}\n" for v in range(996, 1006)))
+        spec = _csv('characteristic,lsl,usl\nTorque,"1,000",1010\nOther,990,"1,010"\nFine,990,1010\n')
+        study = load_study(data, "t.csv", specs_data=spec, specs_filename="s.csv")
+        assert study.ok, study.error
+        torque, other, fine = study.specs
+        assert torque.error and "lsl '1,000'" in torque.error and "decimal point" in torque.error
+        assert other.error and "usl '1,010'" in other.error
+        assert fine.error is None and (fine.lsl, fine.usl) == (990.0, 1010.0)
+        assert torque.error in study.warnings
+        assert _single(study, "Torque").status is StudyStatus.FAILED
+
+    def test_semicolon_and_excel_specification_files_still_read_a_decimal_comma(self):
+        data = _csv("Torque\n1\n2\n")
+        study = load_study(data, "t.csv", specs_data=_csv("characteristic;lsl;usl\nTorque;9,5;10,5\n"),
+                           specs_filename="s.csv")
+        assert (study.specs[0].lsl, study.specs[0].usl) == (9.5, 10.5)
+        book = _xlsx({"Data": [["T"], [1]], "Specs": [["characteristic", "lsl"], ["T", "9,5"]]})
+        assert load_study(book, "d.xlsx").specs[0].lsl == 9.5
+
+
+class TestSignedTwoColumnWarning:
+    """Decision 16."""
+
+    def test_signed_decimal_commas_split_into_two_columns_warn(self):
+        text = "Sapma,mm\n-1,5\n2,3\n-0,7\n1,0\n0,4\n-2,0\n+1,1\n−0,3\n"
+        study = load_study(
+            _csv(text), "k.csv", specs_data=_csv("characteristic;lsl;usl\nSapma;-5;5\n"),
+            specs_filename="s.csv",
+        )
+        assert study.ok
+        assert list(study.frame.columns) == ["Sapma", "mm"]
+        warning = next(w for w in study.warnings if "two columns" in w)
+        assert "'Sapma'" in warning and "'mm'" in warning
+
+    def test_no_warning_when_a_decimal_point_is_present(self):
+        study = load_study(
+            _csv("a,b\n-1.5,2\n"), "k.csv", specs_data=_csv("characteristic;usl\na;5\n"),
+            specs_filename="s.csv",
+        )
+        assert not any("two columns" in w for w in study.warnings)
+
+
+class TestSingleColumnDotContradiction:
+    """Decision 17."""
+
+    def test_998_next_to_1_002_in_a_single_column_warns(self):
+        study = load_study(
+            _csv("T\n998\n1.002\n999\n1.005\n"), "t.csv",
+            specs_data=_csv("characteristic;lsl;usl\nT;990;1010\n"), specs_filename="s.csv",
+        )
+        assert study.frame["T"].tolist() == [998.0, 1.002, 999.0, 1.005]
+        warnings = [w for w in study.warnings if "Column 'T'" in w and "point" in w]
+        assert len(warnings) == 1 and "2 cell(s)" in warnings[0]
+
+    def test_single_column_of_three_decimals_stays_quiet(self):
+        study = load_study(
+            _csv("T\n9.980\n9.982\n9.975\n"), "t.csv",
+            specs_data=_csv("characteristic;lsl;usl\nT;9;11\n"), specs_filename="s.csv",
+        )
+        assert study.warnings == ()
+
+    def test_comma_separated_file_with_a_point_is_not_checked(self):
+        study = load_study(
+            _csv("T,U\n998,1\n1.002,2\n"), "t.csv",
+            specs_data=_csv("characteristic;usl\nT;5\n"), specs_filename="s.csv",
+        )
+        assert not any("Column 'T'" in w for w in study.warnings)
+
+
+class TestScaleWarning:
+    """Decision 18."""
+
+    @staticmethod
+    def _load(data: str, spec: str, data_name="d.csv"):
+        return load_study(_csv(data), data_name, specs_data=_csv(spec), specs_filename="s.csv")
+
+    @staticmethod
+    def _scale(study):
+        return [w for w in study.warnings if "median" in w]
+
+    def test_thousands_read_as_decimals_is_flagged(self):
+        # a Turkish export: 1.234 means 1234, the limits say 1200..1270
+        data = "Boy;Öteki\n" + "".join(f"1.{230 + i};1\n" for i in range(8))
+        study = self._load(data, "characteristic;lsl;usl\nBoy;1200;1270\n")
+        assert study.ok
+        warnings = self._scale(study)
+        assert len(warnings) == 1
+        assert "'Boy'" in warnings[0] and "1200" in warnings[0] and "1270" in warnings[0]
+        assert "1.23" in warnings[0] and "thousands" in warnings[0] and "unit" in warnings[0]
+        assert study.frame["Boy"].tolist()[0] == 1.23                      # values untouched
+
+    def test_flag_in_the_other_direction_and_for_excel(self):
+        data = "Boy\n" + "".join(f"{1234 + i}\n" for i in range(5))
+        study = self._load(data, "characteristic;lsl;usl\nBoy;1,2;1,27\n")
+        assert len(self._scale(study)) == 1
+        book = _xlsx({"Data": [["Boy"]] + [[f"1,{234 + i}"] for i in range(5)],
+                      "Specs": [["characteristic", "lsl", "usl"], ["Boy", 1200, 1270]]})
+        assert len(self._scale(load_study(book, "d.xlsx"))) == 1
+
+    def test_one_sided_limit_far_in_the_violating_direction_is_flagged(self):
+        data = "T\n" + "".join(f"{5000 + i}\n" for i in range(5))
+        assert len(self._scale(self._load(data, "characteristic;usl\nT;10\n"))) == 1
+        data = "T\n" + "".join(f"0.{i + 1}\n" for i in range(5))
+        assert len(self._scale(self._load(data, "characteristic;lsl\nT;500\n"))) == 1
+
+    def test_legitimate_data_gives_no_scale_warning(self):
+        cases = [
+            # two-sided, data around the nominal
+            ("D\n" + "".join(f"{v}\n" for v in _wave(20, 9.9, 0.02)), "characteristic;lsl;usl\nD;9,8;10,2\n"),
+            # one-sided USL: data far below the limit is normal (flatness, runout)
+            ("D\n0.002\n0.003\n0.004\n", "characteristic;usl\nD;10\n"),
+            # one-sided LSL: data far above is normal
+            ("D\n4000\n4100\n4200\n", "characteristic;lsl\nD;5\n"),
+            # signed deviations around zero
+            ("D\n-0.2\n0.1\n-0.4\n0.3\n", "characteristic;lsl;usl\nD;-0,5;0,5\n"),
+            # nominal at zero, tiny readings
+            ("D\n0.001\n-0.002\n0.003\n", "characteristic;nominal;tol\nD;0;0,05\n"),
+            # a limit of zero
+            ("D\n5\n6\n7\n", "characteristic;lsl;usl\nD;0;10\n"),
+        ]
+        for data, spec in cases:
+            study = self._load(data, spec)
+            assert study.ok, (data, study.error)
+            assert self._scale(study) == [], (data, study.warnings)
+
+    def test_unmatched_columns_stay_silent(self):
+        data = "Boy;Other\n1.234;7\n1.240;8\n"
+        study = self._load(data, "characteristic;lsl;usl\nNope;1200;1270\n")
+        assert self._scale(study) == []
+        # a spec row with an error is not checked either
+        study = self._load(data, "characteristic;lsl;usl\nBoy;abc;1270\n")
+        assert self._scale(study) == []
+        # a column that appears twice cannot be matched
+        study = self._load("Boy;Boy\n1.234;1.2\n1.240;1.3\n", "characteristic;lsl;usl\nBoy;1200;1270\n")
+        assert self._scale(study) == []
+
+    def test_text_cells_and_blanks_are_ignored_in_the_median(self):
+        data = "D\nabc\n\n9,9\n10,0\n10,1\n"
+        study = self._load(data, "characteristic;lsl;usl\nD;9,5;10,5\n")
+        assert self._scale(study) == []
