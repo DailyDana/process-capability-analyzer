@@ -17,6 +17,11 @@ an incomplete block at the end, is left out as a whole, so a blank cell in the
 middle of a column does not shift the boundaries of the subgroups after it.
 The left-out blocks are reported per characteristic.
 
+Trailing blanks: in a wide table a shorter column is padded with blank cells
+up to the length of the longest one. Rows after the last non-blank cell of a
+column are not inputs of that characteristic: they are not counted, noted or
+cut into blocks. Blanks in the middle of a column are handled as usual.
+
 Like the other services, ordinary user errors never raise: a characteristic
 that cannot be analysed comes back as ``FAILED`` with the reason in
 ``outcome.error``, and the others go on.
@@ -25,13 +30,14 @@ that cannot be analysed comes back as ``FAILED`` with the reason in
 from __future__ import annotations
 
 import math
+import numbers
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Optional, Sequence
 
 import pandas as pd
 
-from app.data.validation import DetailedCleaning
+from app.data.validation import DetailedCleaning, RowStatus
 from app.interpret.thresholds import InterpretationThresholds
 from app.reporting.bundle import AnalysisBundle, ExportMeta
 from app.services.analysis import (
@@ -152,8 +158,17 @@ def aligned_subgroups(
     cut into blocks of ``subgroup_size``. A block is kept only when it is
     complete and every row in it survived the cleaning. Returns the kept
     original row positions, in order, and ``(first, last)`` for each left-out
-    block.
+    block. Raises ``ValueError`` when ``subgroup_size`` is not a whole number
+    of at least 1.
     """
+    if (
+        isinstance(subgroup_size, bool)
+        or not isinstance(subgroup_size, numbers.Integral)
+        or subgroup_size < 1
+    ):
+        raise ValueError(
+            f"The subgroup size must be a whole number of at least 1; got {subgroup_size!r}."
+        )
     n = int(subgroup_size)
     used = set(cleaning.used_indices)
     n_rows = len(cleaning.records)
@@ -173,6 +188,31 @@ def _cell(value: Any) -> Any:
     if value is pd.NA or value is pd.NaT:
         return None
     return value
+
+
+def _trim_trailing_blanks(raw: list) -> list:
+    """The column without the blank cells after its last non-blank cell.
+
+    "Blank" is what the cleaning layer calls missing (None, NaN, empty text).
+    """
+    records = clean_column(raw).records
+    end = len(records)
+    while end and records[end - 1].status is RowStatus.MISSING:
+        end -= 1
+    return raw[:end]
+
+
+def _number_problem(label: str, value: Any) -> str:
+    """Why a limit value is not usable as a number ("" when it is a real number or absent)."""
+    if value is None:
+        return ""
+    if isinstance(value, bool) or not isinstance(value, numbers.Real):
+        return f"{label} must be a number; got {value!r}."
+    return ""
+
+
+#: Chart names in plain text for error messages.
+_CHART_NAMES = {ChartKind.XBAR_R: "X-bar/R", ChartKind.XBAR_S: "X-bar/S", ChartKind.IMR: "I-MR"}
 
 
 def _failed(
@@ -203,8 +243,9 @@ def _failed(
 def _governing_index(outcome: AnalysisOutcome) -> Optional[float]:
     """Smallest of the available Cpk and Ppk; None when none is available or one is NaN.
 
-    The result may be infinite (zero variation); the caller treats that as
-    indeterminate.
+    The result may be infinite (zero variation): ``+inf`` is indeterminate for
+    the caller, ``-inf`` (no spread, mean outside the specification) is an
+    ordinary, very low index.
     """
     cap = outcome.capability
     if cap is None:
@@ -225,7 +266,7 @@ def _classify(
     if not outcome.ok:
         return StudyStatus.FAILED, None
     index = _governing_index(outcome)
-    if index is None or not math.isfinite(index):
+    if index is None or index == math.inf:
         return StudyStatus.INDETERMINATE, None
     if outcome.stability is not None and not outcome.stability.is_stable:
         return StudyStatus.UNSTABLE, index
@@ -247,7 +288,7 @@ def _resolve_design(spec: CharacteristicSpec, options: StudyOptions) -> tuple[Ch
     try:
         size = int(raw)
         valid_size = size == raw and size >= 1 and not isinstance(raw, bool)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # OverflowError: int(inf)
         size, valid_size = 0, False
     kind: Optional[ChartKind] = None
     if spec.chart is not None:
@@ -261,6 +302,17 @@ def _resolve_design(spec: CharacteristicSpec, options: StudyOptions) -> tuple[Ch
         )
     if kind is None:
         kind = auto_chart(size)
+    elif kind is ChartKind.IMR:
+        if spec.subgroup_size is not None and size > 1:
+            return kind, size, (
+                f"The I-MR chart works on individual readings (subgroup size 1), "
+                f"but a subgroup size of {size} was given."
+            )
+    elif size < 2:
+        return kind, size, (
+            f"The {_CHART_NAMES[kind]} chart needs subgroups of at least 2 readings, "
+            f"but the subgroup size is {size}."
+        )
     if kind is ChartKind.IMR:
         size = 1
     return kind, size, ""
@@ -299,7 +351,19 @@ def _analyse_one(
         return fail(
             f"No specification limits were given for '{name}'; at least an LSL or a USL is needed."
         )
-    limits, errors, _ = make_spec(usl=spec.usl, lsl=spec.lsl, nominal=spec.nominal, unit=spec.unit)
+    problems = [
+        _number_problem(label, value)
+        for label, value in (("LSL", spec.lsl), ("USL", spec.usl), ("Nominal", spec.nominal))
+    ]
+    if any(problems):
+        return fail(" ".join(p for p in problems if p))
+    try:
+        # Spec warnings are not carried: the capability page only shows them on screen.
+        limits, errors, _ = make_spec(
+            usl=spec.usl, lsl=spec.lsl, nominal=spec.nominal, unit=spec.unit
+        )
+    except (TypeError, ValueError, OverflowError) as exc:  # last guard: never raise for user input
+        return fail(f"The specification of '{name}' is not valid: {exc}")
     if errors or limits is None:
         return fail(" ".join(errors) or f"The specification of '{name}' is not valid.")
     columns = positions.get(name, [])
@@ -308,11 +372,20 @@ def _analyse_one(
     if len(columns) > 1:
         return fail(f"Column '{name}' appears more than once in the data.")
 
-    raw = [_cell(v) for v in frame.iloc[:, columns[0]].tolist()]
+    raw = _trim_trailing_blanks([_cell(v) for v in frame.iloc[:, columns[0]].tolist()])
     cleaning = clean_column(raw)
     dropped: tuple[tuple[int, int], ...] = ()
     if kind is not ChartKind.IMR and size > 1 and options.time_ordered:
         kept, dropped = aligned_subgroups(cleaning, size)
+        n_valid = len(cleaning.used_indices)
+        if n_valid and not kept:
+            return fail(
+                f"Column '{name}' has {n_valid} valid measurement(s), but no complete subgroup of "
+                f"{size} consecutive rows: every block of {size} rows has a blank or invalid cell "
+                f"or is cut short by the end of the column.",
+                cleaning=cleaning,
+                dropped=dropped,
+            )
         by_index = {r.original_index: r.value for r in cleaning.records if r.is_used}
         values = tuple(float(by_index[i]) for i in kept)
         indices = kept
@@ -338,7 +411,7 @@ def _analyse_one(
         return fail(outcome.error, request=request, cleaning=cleaning, outcome=outcome, dropped=dropped)
     bundle = bundle_from_outcome(
         outcome,
-        meta=ExportMeta(characteristic=spec.name, unit=spec.unit, source_file=source_name or None),
+        meta=ExportMeta(characteristic=name, unit=spec.unit, source_file=source_name or None),
         values=values,
         cleaning=cleaning,
         chart_kind=kind,

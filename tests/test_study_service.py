@@ -12,19 +12,22 @@ from __future__ import annotations
 import ast
 import math
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
 import pytest
 
 from app.reporting.bundle import ExportMeta
-from app.services.analysis import AnalysisRequest, ChartKind, make_spec, run_analysis
+from app.services import study as study_module
+from app.services.analysis import AnalysisOutcome, AnalysisRequest, ChartKind, make_spec, run_analysis
 from app.services.data_loader import clean_column, load_table
 from app.services.reporting import bundle_from_outcome, chart_type_label
 from app.services.study import (
     CharacteristicSpec,
     StudyOptions,
     StudyStatus,
+    aligned_subgroups,
     auto_chart,
     run_study,
 )
@@ -61,6 +64,42 @@ def _padded(raw: list, length: int) -> list:
     return list(raw) + [None] * (length - len(raw))
 
 
+def _is_blank(cell) -> bool:
+    return cell is None or (isinstance(cell, float) and math.isnan(cell)) or (
+        isinstance(cell, str) and not cell.strip()
+    )
+
+
+def _own_rows(raw: list) -> list:
+    """The column up to its last non-blank cell (trailing padding is not part of it)."""
+    end = len(raw)
+    while end and _is_blank(raw[end - 1]):
+        end -= 1
+    return list(raw[:end])
+
+
+def _expected_report(raw: list, *, chart: ChartKind, n: int, options: StudyOptions = StudyOptions()):
+    """Row counts, exclusion notes and left-out blocks expected in the report, built independently."""
+    rows = _own_rows(raw)
+    cleaning = clean_column(rows)
+    valid = set(cleaning.used_indices)
+    notes = [f"Row {r.original_index}: {r.reason}" for r in cleaning.excluded]
+    dropped = []
+    if chart is not ChartKind.IMR and options.time_ordered:
+        for k in range(-(-len(rows) // n)):
+            first, last = k * n, min((k + 1) * n, len(rows)) - 1
+            if last - first + 1 < n or not all(i in valid for i in range(first, last + 1)):
+                dropped.append((first, last))
+                notes.append(f"Rows {first}-{last}: subgroup excluded because it was incomplete.")
+    in_blocks = sum(1 for a, b in dropped for i in range(a, b + 1) if i in valid)
+    return {
+        "n_input_rows": len(rows),
+        "n_excluded": len(cleaning.excluded) + in_blocks,
+        "notes": tuple(notes),
+        "dropped": tuple(dropped),
+    }
+
+
 def _expected_request(
     raw: list,
     *,
@@ -76,8 +115,10 @@ def _expected_request(
 
     Aligned subgroups: for subgrouped, time-ordered data the rows are taken in
     blocks of ``n`` by original position; a block is used only when it is full
-    and every one of its rows is a valid reading.
+    and every one of its rows is a valid reading. Blank cells after the last
+    non-blank cell are not rows of the column.
     """
+    raw = _own_rows(raw)
     cleaning = clean_column(raw)
     spec, errors, _ = make_spec(usl=usl, lsl=lsl, nominal=nominal, unit=unit)
     assert not errors and spec is not None
@@ -189,6 +230,28 @@ class TestSameness:
         expected = _expected_request(raw, **args)
         assert result.request == expected
         _assert_same_outcome(result.outcome, run_analysis(expected))
+
+    @pytest.mark.parametrize("position", range(4))
+    def test_report_rows_match_an_independent_count(self, sameness_study, position: int) -> None:
+        frame, study = sameness_study
+        result = study.results[position]
+        args = self.EXPECTED[result.spec.name]
+        want = _expected_report(_padded(args["raw"], len(frame)), chart=args["chart"], n=args["n"])
+        meth = result.bundle.methodology
+        assert result.dropped_subgroups == want["dropped"]
+        assert meth.n_input_rows == want["n_input_rows"]
+        assert meth.n_excluded == want["n_excluded"]
+        assert meth.exclusion_notes == want["notes"]
+
+    def test_columns_of_different_lengths(self, sameness_study) -> None:
+        _, study = sameness_study
+        # 58 readings in a 200-row table: the padding is not part of the column.
+        sample = study.results[1].bundle.methodology
+        assert (sample.n_input_rows, sample.n_excluded, sample.exclusion_notes) == (58, 0, ())
+        # 150 readings: rows 148-149 are an incomplete last block of 4; nothing after row 149.
+        synth_a = study.results[2]
+        assert synth_a.bundle.methodology.n_input_rows == 150
+        assert synth_a.dropped_subgroups[-1] == (148, 149)
 
     def test_every_characteristic_was_analysed(self, sameness_study) -> None:
         _, study = sameness_study
@@ -577,3 +640,217 @@ class TestBundleHelper:
         request, _ = scenario("excluded_rows")
         with pytest.raises(ValueError, match="cleaning"):
             pdf_bytes(run_analysis(request), request)
+
+
+
+# ---------------------------------------------------------------------------
+# Review round 1: edge inputs and rule decisions (degisiklikler.md, T2 review)
+# ---------------------------------------------------------------------------
+VALID = _normal(601, 10.0, 0.2, 50)
+
+
+def _single(spec: CharacteristicSpec, column: list = VALID, options: StudyOptions = StudyOptions()):
+    """Run one characteristic over a one-column table named after the spec (no exception allowed)."""
+    return run_study(_frame({str(spec.name).strip(): column}), [spec], options).results[0]
+
+
+class TestEdgeInputsNeverRaise:
+    @pytest.mark.parametrize("size", [float("inf"), float("-inf"), 1e400, float("nan")])
+    def test_non_finite_subgroup_size(self, size) -> None:
+        r = _single(CharacteristicSpec("A", lsl=9.0, usl=11.0, subgroup_size=size))
+        assert r.status is StudyStatus.FAILED and r.request is None
+        assert "subgroup size" in r.outcome.error
+
+    @pytest.mark.parametrize(
+        "field,value", [("lsl", "abc"), ("lsl", "9,5"), ("usl", "11"), ("nominal", "x"), ("usl", True)]
+    )
+    def test_non_numeric_limit(self, field: str, value) -> None:
+        kwargs = {"lsl": 9.0, "usl": 11.0, field: value}
+        r = _single(CharacteristicSpec("A", **kwargs))
+        assert r.status is StudyStatus.FAILED and r.request is None
+        assert "must be a number" in r.outcome.error and repr(value) in r.outcome.error
+
+    def test_numpy_limits_are_numbers(self) -> None:
+        r = _single(CharacteristicSpec("A", lsl=np.float64(9.0), usl=np.int64(11)))
+        assert r.outcome.ok
+
+
+class TestNegativeInfinity:
+    def test_flat_series_outside_the_spec_is_not_capable(self) -> None:
+        r = _single(CharacteristicSpec("A", usl=11.0), column=[12.0] * 40)
+        assert r.outcome.ok and r.outcome.capability.performance.cpk == -math.inf
+        assert r.status is StudyStatus.NOT_CAPABLE and r.governing_index == -math.inf
+
+    def test_minus_inf_leads_its_group(self) -> None:
+        # 40 readings: 8 subgroups, too few for a run rule to fire on the flat series.
+        frame = _frame({"Flat out": [12.0] * 40, "Wide": STATUS_COLUMNS["Not capable worse"][:40]})
+        specs = [CharacteristicSpec("Wide", lsl=9.0, usl=11.0), CharacteristicSpec("Flat out", usl=11.0)]
+        study = run_study(frame, specs)
+        assert study.results[1].governing_index == -math.inf
+        assert [r.status for r in study.results] == [StudyStatus.NOT_CAPABLE] * 2
+        assert study.ranked == (1, 0)
+
+
+def _outcome(cpk, ppk, stable=True) -> AnalysisOutcome:
+    """A stand-in outcome carrying only what the classification reads."""
+    capability = SimpleNamespace(
+        capability=None if cpk is None else SimpleNamespace(cpk=cpk),
+        performance=SimpleNamespace(cpk=ppk),
+    )
+    return AnalysisOutcome(ok=True, capability=capability, stability=SimpleNamespace(is_stable=stable))
+
+
+class TestGoverningIndex:
+    THRESHOLDS = StudyOptions().interp_thresholds
+
+    @pytest.mark.parametrize(
+        "cpk,ppk,status,index",
+        [
+            (1.5, 1.1, StudyStatus.MARGINAL, 1.1),            # Ppk < Cpk (drift)
+            (0.8, 1.4, StudyStatus.NOT_CAPABLE, 0.8),         # Cpk < Ppk
+            (math.inf, 2.0, StudyStatus.CAPABLE, 2.0),        # no within spread, finite Ppk
+            (None, 1.2, StudyStatus.MARGINAL, 1.2),           # unordered: Ppk only
+            (math.inf, math.inf, StudyStatus.INDETERMINATE, None),
+            (math.nan, 1.5, StudyStatus.INDETERMINATE, None),
+            (1.5, -math.inf, StudyStatus.NOT_CAPABLE, -math.inf),
+        ],
+    )
+    def test_classification(self, cpk, ppk, status, index) -> None:
+        assert study_module._classify(_outcome(cpk, ppk), self.THRESHOLDS) == (status, index)
+
+    def test_indeterminate_comes_before_unstable(self) -> None:
+        got = study_module._classify(_outcome(math.inf, math.inf, stable=False), self.THRESHOLDS)
+        assert got == (StudyStatus.INDETERMINATE, None)
+        got = study_module._classify(_outcome(1.5, 1.4, stable=False), self.THRESHOLDS)
+        assert got == (StudyStatus.UNSTABLE, 1.4)
+
+
+class TestCoverage:
+    def test_one_sided_usl_and_lsl(self) -> None:
+        usl = _single(CharacteristicSpec("A", usl=11.0))
+        lsl = _single(CharacteristicSpec("A", lsl=9.0))
+        for r in (usl, lsl):
+            assert r.outcome.ok and r.status is StudyStatus.CAPABLE
+            cap = r.outcome.capability
+            assert r.governing_index == min(cap.capability.cpk, cap.performance.cpk)
+        assert usl.outcome.capability.performance.cpl is None
+        assert lsl.outcome.capability.performance.cpu is None
+
+    def test_unordered_data_are_judged_on_ppk_without_stability(self) -> None:
+        r = _single(CharacteristicSpec("A", lsl=9.0, usl=11.0), options=StudyOptions(time_ordered=False))
+        assert r.outcome.stability is None and r.outcome.capability.capability is None
+        assert r.governing_index == r.outcome.capability.performance.cpk
+        assert r.status is StudyStatus.CAPABLE
+
+    def test_ranking_inside_the_unstable_group(self) -> None:
+        frame = _frame({"Loose": _unstable(), "Tight": _unstable()})
+        specs = [CharacteristicSpec("Loose", lsl=8.0, usl=12.0), CharacteristicSpec("Tight", lsl=9.0, usl=11.0)]
+        study = run_study(frame, specs)
+        assert [r.status for r in study.results] == [StudyStatus.UNSTABLE] * 2
+        assert study.results[1].governing_index < study.results[0].governing_index
+        assert study.ranked == (1, 0)
+
+    def test_duplicate_data_column(self) -> None:
+        frame = pd.DataFrame([[1.0, 2.0]] * 20, columns=["A", "A "])
+        r = run_study(frame, [CharacteristicSpec("A", lsl=0.0, usl=3.0)]).results[0]
+        assert r.status is StudyStatus.FAILED
+        assert r.outcome.error == "Column 'A' appears more than once in the data."
+
+    def test_unknown_chart(self) -> None:
+        r = _single(CharacteristicSpec("A", lsl=9.0, usl=11.0, chart="pareto"))
+        assert r.status is StudyStatus.FAILED and r.outcome.error == "Unknown control chart 'pareto'."
+
+
+class TestTrailingBlanks:
+    def test_short_column_has_no_padding_notes(self) -> None:
+        frame = _frame({"Long": _normal(701, 10.0, 0.2, 200), "Short": _normal(702, 10.0, 0.2, 58)})
+        specs = [CharacteristicSpec("Short", lsl=9.0, usl=11.0, subgroup_size=1)]
+        meth = run_study(frame, specs).results[0].bundle.methodology
+        assert (meth.n_input_rows, meth.n_excluded, meth.exclusion_notes) == (58, 0, ())
+
+    def test_only_the_middle_gap_is_noted(self) -> None:
+        short = _with_gaps(_normal(703, 10.0, 0.2, 60), {22: ""})
+        frame = _frame({"Long": _normal(704, 10.0, 0.2, 200), "Short": short})
+        r = run_study(frame, [CharacteristicSpec("Short", lsl=9.0, usl=11.0)]).results[0]
+        meth = r.bundle.methodology
+        assert meth.n_input_rows == 60
+        assert meth.exclusion_notes == (
+            "Row 22: Blank or missing value.",
+            "Rows 20-24: subgroup excluded because it was incomplete.",
+        )
+        assert r.dropped_subgroups == ((20, 24),)
+
+    def test_trailing_text_is_part_of_the_column(self) -> None:
+        column = _normal(705, 10.0, 0.2, 40) + ["n.m."]
+        r = _single(CharacteristicSpec("A", lsl=9.0, usl=11.0, subgroup_size=1), column=column)
+        assert r.bundle.methodology.n_input_rows == 41 and r.bundle.methodology.n_excluded == 1
+
+    def test_blank_column_fails(self) -> None:
+        frame = _frame({"Long": VALID, "Empty": [None]})
+        r = run_study(frame, [CharacteristicSpec("Empty", lsl=9.0, usl=11.0)]).results[0]
+        assert r.status is StudyStatus.FAILED and r.outcome.error
+
+
+class TestNoCompleteSubgroup:
+    def test_subgroup_larger_than_the_column(self) -> None:
+        r = _single(CharacteristicSpec("A", lsl=9.0, usl=11.0, subgroup_size=60))
+        assert r.status is StudyStatus.FAILED and r.request is None
+        assert "50 valid measurement(s)" in r.outcome.error and "no complete subgroup" in r.outcome.error
+        assert "got 0" not in r.outcome.error
+        assert r.dropped_subgroups == ((0, 49),)
+
+    def test_a_gap_in_every_block(self) -> None:
+        column = _with_gaps(VALID, {i: "" for i in range(2, 50, 5)})
+        r = _single(CharacteristicSpec("A", lsl=9.0, usl=11.0), column=column)
+        assert r.status is StudyStatus.FAILED
+        assert "40 valid measurement(s)" in r.outcome.error and len(r.dropped_subgroups) == 10
+
+
+class TestDesignConflicts:
+    def test_individuals_chart_with_an_explicit_subgroup_size(self) -> None:
+        r = _single(CharacteristicSpec("A", lsl=9.0, usl=11.0, chart=ChartKind.IMR, subgroup_size=5))
+        assert r.status is StudyStatus.FAILED and r.request is None and r.cleaning is None
+        assert "I-MR" in r.outcome.error and "5" in r.outcome.error
+
+    def test_individuals_chart_takes_size_one_from_the_options(self) -> None:
+        r = _single(
+            CharacteristicSpec("A", lsl=9.0, usl=11.0, chart=ChartKind.IMR),
+            options=StudyOptions(subgroup_size=5),
+        )
+        assert r.outcome.ok and r.subgroup_size == 1
+
+    @pytest.mark.parametrize("kind", [ChartKind.XBAR_R, ChartKind.XBAR_S])
+    def test_subgroup_chart_with_size_one(self, kind: ChartKind) -> None:
+        r = _single(CharacteristicSpec("A", lsl=9.0, usl=11.0, chart=kind, subgroup_size=1))
+        assert r.status is StudyStatus.FAILED and r.request is None and r.cleaning is None
+        assert "at least 2" in r.outcome.error and "is 1" in r.outcome.error
+
+    def test_subgroup_chart_with_size_one_from_the_options(self) -> None:
+        r = _single(
+            CharacteristicSpec("A", lsl=9.0, usl=11.0, chart=ChartKind.XBAR_R),
+            options=StudyOptions(subgroup_size=1),
+        )
+        assert r.status is StudyStatus.FAILED and r.request is None
+
+
+class TestSmallDecisions:
+    def test_report_uses_the_trimmed_name(self) -> None:
+        frame = _frame({"Bore": VALID})
+        r = run_study(frame, [CharacteristicSpec("  Bore ", lsl=9.0, usl=11.0)]).results[0]
+        assert r.bundle.meta.characteristic == "Bore"
+        assert r.spec.name == "  Bore "
+
+    @pytest.mark.parametrize("size", [0, -1, 2.5, True, "3"])
+    def test_aligned_subgroups_refuses_bad_sizes(self, size) -> None:
+        with pytest.raises(ValueError):
+            aligned_subgroups(clean_column(VALID), size)
+
+    def test_aligned_subgroups_accepts_numpy_integers(self) -> None:
+        kept, dropped = aligned_subgroups(clean_column(VALID[:12]), np.int64(5))
+        assert kept == tuple(range(10)) and dropped == ((10, 11),)
+
+    def test_spec_warnings_do_not_stop_the_analysis(self) -> None:
+        spec, errors, warnings = make_spec(usl=11.0, lsl=9.0, nominal=11.0)
+        assert spec is not None and not errors and warnings  # nominal on the USL warns
+        r = _single(CharacteristicSpec("A", lsl=9.0, usl=11.0, nominal=11.0))
+        assert r.outcome.ok
