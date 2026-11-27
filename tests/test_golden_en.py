@@ -49,9 +49,21 @@ INTERPRETATION_FILE = GOLDEN_DIR / "interpretation_en.json"
 PDF_FILE = GOLDEN_DIR / "pdf_story_en.json"
 
 REGENERATE = os.environ.get("GOLDEN_REGENERATE") == "1"
+#: A continuous-integration run: ``CI`` set to anything but empty, 0, false or no.
+IN_CI = os.environ.get("CI", "").strip().lower() not in ("", "0", "false", "no")
 _skip_when_regenerating = pytest.mark.skipif(
     REGENERATE, reason="GOLDEN_REGENERATE=1: the golden files are being rewritten"
 )
+_CI_REGENERATE_MESSAGE = (
+    "GOLDEN_REGENERATE=1 is set in a CI run: every golden comparison would be skipped "
+    "and the run would pass without checking anything. Unset it in the CI environment."
+)
+
+
+def test_golden_files_are_not_regenerated_in_ci() -> None:
+    """A regeneration flag left set (e.g. in a CI secret or profile) must not pass silently."""
+    if IN_CI and REGENERATE:
+        pytest.fail(_CI_REGENERATE_MESSAGE)
 
 #: Conclusion codes the scenarios must between them produce (the engine's rules).
 REQUIRED_CODES = {
@@ -120,6 +132,8 @@ def _load(path: Path) -> dict:
 # ---------------------------------------------------------------------------
 @pytest.mark.skipif(not REGENERATE, reason="set GOLDEN_REGENERATE=1 to rewrite the golden files")
 def test_regenerate_golden_files() -> None:
+    if IN_CI:
+        pytest.fail(_CI_REGENERATE_MESSAGE)  # and nothing is written
     GOLDEN_DIR.mkdir(parents=True, exist_ok=True)
     _dump(INTERPRETATION_FILE, {name: interpretation_snapshot(name) for name in SCENARIOS})
     _dump(PDF_FILE, {name: pdf_snapshot(name) for name in PDF_SCENARIOS})

@@ -93,3 +93,16 @@ def test_importing_the_cli_does_not_load_streamlit():
         cwd=str(ROOT), capture_output=True, text=True, timeout=300,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_build_backend_supports_the_spdx_license_string():
+    # ``license = "Apache-2.0"`` (an SPDX string) and ``license-files`` in [project]
+    # need setuptools 77 or later (PEP 639); an older one rejects the file.
+    project = _section("project")
+    assert re.search(r'^license\s*=\s*"Apache-2\.0"\s*$', project, re.M)
+    assert re.search(r"^license-files\s*=", project, re.M)
+    requires = _array(_section("build-system"), "requires")
+    setuptools_req = [r for r in requires if _name(r) == "setuptools"]
+    assert setuptools_req, requires
+    match = re.fullmatch(r"setuptools>=(\d+)(?:\.\d+)*", setuptools_req[0].replace(" ", ""))
+    assert match and int(match.group(1)) >= 77, setuptools_req
