@@ -41,7 +41,7 @@ import numpy as np
 import pandas as pd
 from openpyxl import load_workbook
 
-from app.services.analysis import ChartKind
+from app.services.analysis import ChartKind, make_spec
 from app.services.study import CharacteristicSpec
 
 __all__ = ["StudyInput", "read_table", "parse_specs", "load_study"]
@@ -232,11 +232,17 @@ def _find_sheet(names: list[str], wanted: str) -> Optional[str]:
     """A sheet by name, exact first, then ignoring case and surrounding blanks."""
     if wanted in names:
         return wanted
-    key = str(wanted).strip().casefold()
+    key = _sheet_key(wanted)
     for name in names:
-        if str(name).strip().casefold() == key:
+        if _sheet_key(name) == key:
             return name
     return None
+
+
+def _sheet_key(name: Any) -> str:
+    """A sheet name for matching: NFC, Turkish ``İ``/``I``/``ı`` as ``i`` (the header rule), lower case."""
+    text = unicodedata.normalize("NFC", str(name).strip())
+    return text.replace("İ", "i").replace("I", "i").replace("ı", "i").lower()
 
 
 def _sheet_list(names: list[str]) -> str:
@@ -410,7 +416,8 @@ def _choose_delimiter(text: str, extension: str) -> Optional[str]:
     Two corrections: when that rule picks ``,`` but the header line has a tab or
     ``;``, that one wins (``Çap, mm;Boy, mm``, even if a row ends in a stray
     ``;``); and when no candidate fits all lines (a ragged table), the first one
-    found in the header is taken. A header without any separator means one column.
+    found in the header is taken. In both, only a separator that a data line has
+    too (none: one column, ``Çap, mm`` over plain numbers). A header without any separator means one column.
     """
     if extension == ".tsv":
         return "\t"
@@ -425,8 +432,13 @@ def _choose_delimiter(text: str, extension: str) -> Optional[str]:
             chosen = candidate
             break
     if chosen is None or chosen == ",":
+        # The first separator of the header that the data lines use as well: one the data
+        # never has is part of a header text ("Çap, mm" over one column, "A;1,B,C") (G4).
+        data_lines = unquoted[1:]
         for candidate in ("\t", ";", ","):
-            if unquoted[0].count(candidate) >= 1:
+            if unquoted[0].count(candidate) >= 1 and (
+                not data_lines or any(candidate in line for line in data_lines)
+            ):
                 return candidate
     return chosen
 
@@ -445,7 +457,7 @@ def _text_grid(raw: bytes, extension: str, label: str) -> _Grid:
             previous_line = reader.line_num
             cells = [c.strip() or None for c in row]
             if width is None:
-                if cells:
+                if any(c is not None for c in cells):   # a line of blanks is not the header
                     width = len(cells)
                     if width > MAX_COLUMNS:
                         raise ValueError(f"{label} has more than {MAX_COLUMNS} columns.")
@@ -853,6 +865,13 @@ _TOLERANCE_NAME = re.compile(
 )
 
 
+#: Words in brackets that make an ``N`` header a row number, not a subgroup size (G2).
+_SEQUENCE_WORDS = frozenset(_fold(w) for w in (
+    "sıra", "sira", "sıra no", "no", "nr", "numara", "number", "num", "seq", "sequence",
+    "index", "order", "id",
+))
+
+
 class HeaderMatch(NamedTuple):
     """What a specification header is; see ``_classify_header``."""
 
@@ -987,6 +1006,13 @@ def _classify_header(raw: Any) -> HeaderMatch:
             break
         base = stripped
     key = _HEADER_MAP.get(_fold(base))
+    if key == "subgroup_size" and _fold(base) == "n" and (
+        _BRACKET_GROUP.sub("", text).strip() != "n"
+        or any(_fold(word) in _SEQUENCE_WORDS for word in _WORD.findall(text))
+    ):
+        # The one-letter alias only as "n" itself, a bracket allowed ("n (adet)"): "N°",
+        # "N.", "N#", "N (sıra)" number the rows (G2).
+        return HeaderMatch(None)
     if key is not None and key not in _TOLERANCE_KEYS:
         return HeaderMatch(key)
 
@@ -1390,22 +1416,38 @@ def _parse_specs(
                 f"Row {number}: both the symmetric tol and a one-sided tolerance are filled; "
                 f"{', '.join(sources)}."
             )
+        lsl_from_tolerance = lsl is None and derived_lsl is not None
         if usl is None:
             usl = derived_usl
         if lsl is None:
             lsl = derived_lsl
 
         minus_cell = cell(row, "tol_minus")
-        explicit_plus_sign = isinstance(minus_cell, str) and minus_cell.strip().startswith("+")
-        if used_derived and (
-            (tol_plus is not None and tol_plus < 0)
-            or (tol_minus is not None and tol_minus > 0 and explicit_plus_sign)
-        ):
+        explicit_plus_sign = isinstance(minus_cell, str) and minus_cell.strip()[:1] in _HEADER_PLUS
+        if lsl_from_tolerance and tol_minus is not None and tol_minus > 0 and explicit_plus_sign:
+            # A hole fit (+0.05/+0.02) puts the LSL above the nominal, but a positive lower
+            # tolerance is a size subtracted from it (decision 4): the text cannot tell (G3).
+            problems.append(
+                f"tol_minus '{_name_text(minus_cell)}' carries an explicit plus sign, so it cannot "
+                "be told whether the LSL is the nominal plus that value (a fit above the nominal) "
+                "or minus it; the limits were not derived. Give the LSL explicitly, or write the "
+                "lower tolerance without the plus sign when it is a size below the nominal."
+            )
+            limit_problem = True
+            lsl = usl = None
+        elif used_derived and tol_plus is not None and tol_plus < 0:
             row_warnings.append(
                 f"Row {number}: tolerances were read as deviations from the nominal "
                 f"(tol_plus is added to it; tol_minus is added when it is zero or negative, "
                 f"subtracted when positive); LSL {_shown(lsl)}, USL {_shown(usl)}."
             )
+        if used_derived and any(v is not None and not math.isfinite(v) for v in (lsl, usl)):
+            problems.append(
+                "the limits from nominal and tolerance are not finite numbers (the values are "
+                "too large); the limits were not derived."
+            )
+            limit_problem = True
+            lsl = usl = None
         if used_derived and lsl is not None and usl is not None and lsl >= usl:
             problems.append(
                 f"the limits from nominal and tolerance are not valid: LSL {_shown(lsl)} is not "
@@ -1443,6 +1485,14 @@ def _parse_specs(
                         "imr, or leave it empty or 'auto'."
                     )
 
+        if not problems and (lsl is not None or usl is not None):
+            # What the validation layer only warns about (a nominal on a limit); run_study
+            # does not carry these, the capability page only shows them on screen (G6b).
+            try:
+                _, _, spec_warnings = make_spec(usl=usl, lsl=lsl, nominal=nominal, unit=unit)
+            except (TypeError, ValueError, OverflowError):
+                spec_warnings = []
+            row_warnings += [f"Row {number}: {w}" for w in spec_warnings]
         message = f"Row {number}: " + " ".join(problems) if problems else None
         if message:
             errors.append(message)
@@ -1526,8 +1576,8 @@ def _load_study(
                         f"Available sheets: {_sheet_list(names)}."
                     )
             else:
-                skip = str(specs_sheet).strip().casefold()
-                data_sheet = next((n for n in names if n.strip().casefold() != skip), None)
+                skip = _sheet_key(specs_sheet)
+                data_sheet = next((n for n in names if _sheet_key(n) != skip), None)
                 if data_sheet is None:
                     raise ValueError(
                         f"{label} has no data sheet: the only sheet is the specification sheet "
@@ -1589,7 +1639,9 @@ def _load_study(
     if spec_source is not None:
         _mark_unsaved_formulas(spec_grid, spec_source[0], spec_source[1], spec_label)
     try:
-        spec_frame, _ = _frame_from_grid(spec_grid, spec_label, convert=False, infer_numbers=False)
+        spec_frame, spec_notes = _frame_from_grid(
+            spec_grid, spec_label, convert=False, infer_numbers=False
+        )
     except ValueError as exc:
         raise ValueError(f"The specification table is unusable: {exc}") from None
 
@@ -1606,7 +1658,7 @@ def _load_study(
         specs=specs,
         warnings=tuple(_in_order(
             [(_RANK_SCALE, w) for w in _scale_warnings(frame, specs)]
-            + [(_RANK_LIMITS, w) for w in data_warnings]
+            + [(_RANK_LIMITS, w) for w in data_warnings + spec_notes]
             + warnings
             + errors
         )),

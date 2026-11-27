@@ -868,18 +868,21 @@ class TestToleranceColumns:
             "tol_minus": ["0", "-0,01", "+0,01"],
         })
         specs, errors, warnings = parse_specs(frame)
-        assert errors == []
-        assert [(s.lsl, s.usl) for s in specs] == [
-            pytest.approx((10.0, 10.02)), pytest.approx((9.99, 10.02)), pytest.approx((9.99, 10.02))]
-        assert len(warnings) == 1 and warnings[0].startswith("Row 4:")
-        assert "LSL 9.99" in warnings[0] and "USL 10.02" in warnings[0]
+        assert [(s.lsl, s.usl) for s in specs[:2]] == [
+            pytest.approx((10.0, 10.02)), pytest.approx((9.99, 10.02))]
+        # second review G3: an explicit '+' on a positive lower tolerance may mean a fit
+        # above the nominal; no limits are guessed (it was subtracted with a warning)
+        assert (specs[2].lsl, specs[2].usl) == (None, None)
+        assert errors == [specs[2].error] and specs[2].error.startswith("Row 4:")
+        assert "plus sign" in specs[2].error
+        assert warnings == ["Row 2: Nominal sits exactly on the LSL."]   # G6b
 
     def test_specification_file_keeps_the_plus_sign(self):
         data = _csv("A\n1\n2\n")
         specs = _csv("characteristic;nominal;tol_plus;tol_minus\nA;10;0,02;+0,01\n")
         study = load_study(data, "d.csv", specs_data=specs, specs_filename="s.csv")
-        assert study.specs[0].lsl == pytest.approx(9.99)
-        assert any(w.startswith("Row 2:") and "LSL 9.99" in w for w in study.warnings)
+        assert study.specs[0].lsl is None   # second review G3: not guessed, a row error
+        assert any(w.startswith("Row 2:") and "plus sign" in w for w in study.warnings)
 
     def test_nominal_outside_derived_limits_is_dropped_with_a_warning(self):
         # a shaft fit: the nominal size lies outside the tolerance zone

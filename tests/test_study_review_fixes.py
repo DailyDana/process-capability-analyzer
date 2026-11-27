@@ -411,3 +411,108 @@ class TestConsoleNumbersAndNames:
         assert si.specs[0].unit == "mm"
         study = run_study(si.frame, si.specs)
         assert study.results[0].status is not StudyStatus.FAILED
+
+
+# ---------------------------------------------------------------------------
+# Second review (G2-G8)
+# ---------------------------------------------------------------------------
+from app.services import study_loader  # noqa: E402
+from app.services.study_loader import parse_specs  # noqa: E402
+
+_VALUES = np.random.RandomState(1).normal(10, 0.01, 40)
+_DATA = ("A\n" + "".join(f"{v:.4f}\n" for v in _VALUES)).encode()
+
+
+def _with_specs(text: str):
+    return load_study(_DATA, "d.csv", specs_data=text.encode(), specs_filename="s.csv")
+
+
+class TestSequenceColumnIsNotSubgroupSize:
+    @pytest.mark.parametrize("header", ["N°", "N.", "N#", "No", "Nr", "N (sıra)", "N:", "N (no)"])
+    def test_sequence_headers_are_not_recognised(self, header):
+        assert study_loader._map_header(header) is None
+
+    @pytest.mark.parametrize("header", ["n", "N", " n ", "n (adet)", "n (-)", "Subgroup Size",
+                                        "Alt grup", "altgrup"])
+    def test_subgroup_size_headers(self, header):
+        assert study_loader._map_header(header) == "subgroup_size"
+
+    def test_real_subgroup_size_column_is_kept(self):
+        si = _with_specs("N°;characteristic;lsl;usl;Subgroup Size\n1;A;9,9;10,1;5\n")
+        assert si.specs[0].subgroup_size == 5
+        assert any("'N°'" in w and "not recognised" in w for w in si.warnings)
+        assert not any("repeats" in w for w in si.warnings)
+
+
+class TestExplicitPlusOnTheLowerTolerance:
+    @pytest.mark.parametrize("cell", ["+0,02", '"+0,02"'])
+    def test_explicit_plus_in_text_gives_no_limits(self, cell):
+        si = _with_specs(f"characteristic;nominal;Üst Tolerans;Alt Tolerans;n\nA;10;+0,05;{cell};1\n")
+        spec = si.specs[0]
+        assert spec.error and "plus sign" in spec.error and "LSL" in spec.error
+        assert run_study(si.frame, si.specs).results[0].status is StudyStatus.FAILED
+
+    def test_excel_number_keeps_todays_reading(self):
+        data = _xlsx({"Data": [["A"]] + [[float(v)] for v in _VALUES],
+                      "Specs": [["characteristic", "nominal", "tol_plus", "tol_minus", "n"],
+                                ["A", 10, 0.05, 0.02, 1]]})
+        si = load_study(data, "d.xlsx")
+        assert si.specs[0].error is None
+        assert (si.specs[0].lsl, si.specs[0].usl) == (pytest.approx(9.98), pytest.approx(10.05))
+
+    def test_plain_minus_and_plain_positive_are_unchanged(self):
+        si = _with_specs("characteristic;nominal;tol_plus;tol_minus;n\nA;10;0,05;-0,02;1\nB;10;0,05;0,02;1\n")
+        assert [(s.lsl, s.usl) for s in si.specs] == [
+            (pytest.approx(9.98), pytest.approx(10.05)), (pytest.approx(9.98), pytest.approx(10.05))]
+
+
+class TestDelimiterAndBlankFirstLine:
+    def test_ragged_fallback_needs_the_separator_in_the_data(self):
+        si = load_study("Çap, mm\n10.1\n10.2\n10.3\n".encode(), "d.csv",
+                        specs_data="characteristic;lsl;usl;n\nÇap, mm;10;11;1\n".encode(),
+                        specs_filename="s.csv")
+        assert list(si.frame.columns) == ["Çap, mm"]
+        assert si.frame["Çap, mm"].tolist() == [10.1, 10.2, 10.3]
+
+    def test_ragged_fallback_takes_the_separator_of_the_data_rows(self):
+        si = load_study(b"A;1,B,C\n10.1,20.1,30.1\n10.2,20.2,30.2\n", "d.csv",
+                        specs_data=b"characteristic;lsl;usl;n\nB;20;21;1\n", specs_filename="s.csv")
+        assert list(si.frame.columns) == ["A;1", "B", "C"]
+
+    def test_blank_first_line_does_not_fix_the_width(self):
+        si = load_study(b" \nA,B\n10.1,20.1\n10.2,20.2\n", "d.csv",
+                        specs_data=b"characteristic;lsl;usl;n\nA;10;11;1\n", specs_filename="s.csv")
+        assert si.ok, si.error
+        assert list(si.frame.columns) == ["A", "B"]
+        assert si.frame.attrs["row_numbers"] == [3, 4]
+
+
+class TestWarningsThatWereDropped:
+    def test_specification_file_notes_reach_the_warnings(self):
+        si = load_study(_DATA, "d.csv", specs_data=b"characteristic,lsl\n1,9\n2,8\n",
+                        specs_filename="s.csv")
+        assert any("two columns" in w for w in si.warnings)
+
+    def test_nominal_on_a_limit_is_warned(self):
+        si = _with_specs("characteristic;lsl;usl;nominal;n\nA;9,9;10,1;10,1;1\n")
+        assert any("Row 2" in w and "Nominal sits exactly on the USL" in w for w in si.warnings)
+
+
+class TestNonFiniteLimits:
+    def test_overflowing_derived_limits_are_a_row_error(self):
+        si = _with_specs("characteristic;nominal;tol;n\nA;1e308;1e308;1\n")
+        assert si.specs[0].error and "finite" in si.specs[0].error
+        assert si.specs[0].usl is None
+
+
+class TestSheetNames:
+    @pytest.mark.parametrize("sheet,wanted", [("İstatistik", "istatistik"), ("ISTATISTIK", "ıstatistik"),
+                                              ("Ölçüm", "ÖLÇÜM"), ("Specs", "SPECS")])
+    def test_turkish_dotted_and_dotless_i(self, sheet, wanted):
+        assert study_loader._find_sheet(["Other", sheet], wanted) == sheet
+
+    def test_specs_sheet_named_with_dotted_capital_i(self):
+        data = _xlsx({"Veri": [["A"]] + [[float(v)] for v in _VALUES],
+                      "Spesifikasyon İstatistik": [["characteristic", "lsl", "usl", "n"], ["A", 9.9, 10.1, 1]]})
+        si = load_study(data, "d.xlsx", specs_sheet="spesifikasyon istatistik")
+        assert si.ok, si.error
