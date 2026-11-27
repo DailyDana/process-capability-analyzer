@@ -66,7 +66,7 @@
   reliability warnings, confidence-interval caveats, the normality note,
   exclusion notes, chart titles, axes and legend) are translated in the report
   layer. The calculations appendix and the bibliography stay in English. The
-  English reports are unchanged.
+  English reports are unchanged. Sample: `docs/samples/study_shaft_tr.pdf`.
 - **`--lang {en,tr}`** for `spc-analyzer study`: the report and the printed
   summary in that language; the CSV summary keeps its columns, status codes and
   decimal point (only a failure reason follows the language).

@@ -284,6 +284,17 @@ status. `Eş eksenlilik` has a specification row but no data column on purpose,
 so the report lists it as not analysed and the command exits with code 1. The
 finished report is in [`docs/samples/study_shaft_en.pdf`](docs/samples/study_shaft_en.pdf).
 
+**Turkish report.** `--lang tr` writes the whole report in Turkish (headings,
+tables, interpretation, status names, decimal comma) and prints the summary
+table in Turkish; the numbers are the same as in English. The calculations
+table (`--calculations`), the bibliography, error messages and the notes from
+reading the file stay in English. The sample is
+[`docs/samples/study_shaft_tr.pdf`](docs/samples/study_shaft_tr.pdf):
+
+```bash
+python -m app study examples/study_shaft.xlsx --lang tr --out docs/samples/study_shaft_tr.pdf --title "Yeterlilik çalışması: tornalanmış mil (sentetik veri)" --part-id "SHAFT-001"
+```
+
 Useful options (`python -m app study --help` lists all of them):
 
 | option | meaning |
@@ -296,6 +307,7 @@ Useful options (`python -m app study --help` lists all of them):
 | `--out REPORT.pdf` | report file (default `<data name>_study.pdf` next to the data) |
 | `--summary SUMMARY.csv` | also write the summary table as CSV |
 | `--title`, `--part-id`, `--customer`, `--prepared-by` | text on the cover |
+| `--lang {en,tr}` | language of the report and of the printed summary (default `en`); the CSV summary keeps its columns, status codes and decimal point (only a failure reason follows the language) |
 | `--calculations` | add each characteristic's calculations table (show your work) |
 | `--quiet` | print nothing on standard output |
 

@@ -699,3 +699,32 @@ class TestCharts:
         assert tr_offset == _swap(en_offset)
         assert any("," in x for x in tr_labels)
 
+
+# ---------------------------------------------------------------------------
+# The committed Turkish sample report
+# ---------------------------------------------------------------------------
+SAMPLE_TR = ROOT / "docs" / "samples" / "study_shaft_tr.pdf"
+SAMPLE_TITLE_TR = "Yeterlilik çalışması: tornalanmış mil (sentetik veri)"
+
+
+def _first_page(reader: PdfReader) -> str:
+    return re.sub(r"\d{4}-\d\d-\d\d \d\d:\d\d UTC", "<time>", reader.pages[0].extract_text())
+
+
+class TestSampleReport:
+    def test_committed_sample_is_what_the_code_makes_today(self, shaft) -> None:
+        loaded, _, tr = shaft
+        fresh = build_study_pdf_bytes(tr, StudyMeta(title=SAMPLE_TITLE_TR, part_id="SHAFT-001"),
+                                      warnings=loaded.warnings)
+        committed = PdfReader(str(SAMPLE_TR))
+        assert _first_page(committed) == _first_page(PdfReader(io.BytesIO(fresh)))
+        assert len(committed.pages) == len(PdfReader(io.BytesIO(fresh)).pages)
+
+    def test_committed_sample_is_turkish(self) -> None:
+        pages = [page.extract_text() for page in PdfReader(str(SAMPLE_TR)).pages]
+        first = pages[0]
+        assert SAMPLE_TITLE_TR in first and "SHAFT-001" in first
+        for status in ("Kararsız", "Yetersiz", "Sınırda", "Yeterli", "Analiz edilemedi"):
+            assert status in first
+        text = _cut_kept_english(re.sub(r"\s+", " ", " ".join(pages)))
+        assert _residue(text) == []
