@@ -1172,11 +1172,63 @@ def _is_scaled_unit(unit: str) -> bool:
     return any(ch in "0123456789" for ch in _UNIT_EXPONENT_DIGITS.sub("", unit))
 
 
+def _row_ranges(numbers_: list[int]) -> str:
+    """``[2, 3, 4, 7]`` as ``2-4, 7``; at most ten ranges, then ``…``."""
+    ranges: list[str] = []
+    start = previous = numbers_[0]
+    for number in numbers_[1:] + [None]:
+        if number is not None and number == previous + 1:
+            previous = number
+            continue
+        ranges.append(str(start) if start == previous else f"{start}-{previous}")
+        if number is not None:
+            start = previous = number
+    return ", ".join(ranges[:10]) + (", …" if len(ranges) > 10 else "")
+
+
+class _UnitNotes:
+    """The F2a and F2 unit notes of a table, one per column (decision K1), not one per row."""
+
+    def __init__(self) -> None:
+        self._rows: dict[tuple, list[int]] = {}
+        self._example: dict[tuple, tuple[float, float]] = {}
+
+    def taken(self, source: str, unit: str, label: str, number: int) -> None:
+        self._rows.setdefault(("taken", source, unit, label), []).append(number)
+
+    def converted(self, key: str, header_unit: str, unit: str, label: str, number: int,
+                  value: float, converted: float) -> None:
+        entry = ("converted", key, header_unit, unit, label)
+        self._rows.setdefault(entry, []).append(number)
+        self._example.setdefault(entry, (value, converted))
+
+    def messages(self) -> list[str]:
+        out = []
+        for entry, rows in self._rows.items():
+            where = f"Row {rows[0]}" if len(rows) == 1 else f"Rows {_row_ranges(rows)}"
+            count = f"{len(rows)} row{'s' if len(rows) != 1 else ''}"
+            if entry[0] == "taken":
+                _, source, unit, label = entry
+                out.append(
+                    f"{where}: unit taken from the {source} header: '{unit}' (column '{label}') "
+                    f"for {count}, as the characteristic has no unit of its own."
+                )
+            else:
+                _, key, header_unit, unit, label = entry
+                value, converted = self._example[entry]
+                out.append(
+                    f"{where}: {key} in {header_unit} (column '{label}') was converted to {unit}, "
+                    f"the unit of the characteristic, for {count}; for example {value:g} "
+                    f"{header_unit} is {converted:g} {unit}."
+                )
+        return out
+
+
 def _unit_from_headers(
     values: dict[str, Optional[float]],
     header_units: dict[str, tuple[str, str]],
     number: int,
-    notes: list[str],
+    notes: _UnitNotes,
 ) -> Optional[str]:
     """The unit of a characteristic that has none, from its headers (decision F2a), or None.
 
@@ -1191,10 +1243,7 @@ def _unit_from_headers(
     """
     nominal = header_units.get("nominal")
     if nominal is not None and values.get("nominal") is not None:
-        notes.append(
-            f"Row {number}: unit taken from the nominal header: '{nominal[0]}' (column "
-            f"'{nominal[1]}'), as the characteristic has no unit of its own."
-        )
+        notes.taken("nominal", nominal[0], nominal[1], number)
         return nominal[0]
     for key in _TOLERANCE_KEYS:
         if key not in header_units or values.get(key) is None:
@@ -1202,10 +1251,7 @@ def _unit_from_headers(
         unit, label = header_units[key]
         if _is_relative_unit(unit) or _length_um(unit) == 1 or _is_scaled_unit(unit):
             return None
-        notes.append(
-            f"Row {number}: unit taken from the tolerance header: '{unit}' (column "
-            f"'{label}'), as the characteristic has no unit of its own."
-        )
+        notes.taken("tolerance", unit, label, number)
         return unit
     return None
 
@@ -1216,7 +1262,7 @@ def _convert_header_units(
     header_units: dict[str, tuple[str, str]],
     number: int,
     problems: list[str],
-    notes: list[str],
+    notes: _UnitNotes,
 ) -> tuple[dict[str, Optional[float]], Optional[str]]:
     """Nominal and tolerances of one row in the unit of the characteristic (decision F2).
 
@@ -1261,10 +1307,7 @@ def _convert_header_units(
                 )
             else:
                 converted = value * size / target
-                notes.append(
-                    f"Row {number}: {key} {value:g} {header_unit} (column '{label}') was converted "
-                    f"to {converted:g} {unit}, the unit of the characteristic."
-                )
+                notes.converted(key, header_unit, unit, label, number, value, converted)
                 out[key] = converted
                 continue
         out[key] = None
@@ -1276,12 +1319,15 @@ def _convert_header_units(
 #: the study or the limits of a characteristic must come first: a value far outside
 #: its limits (scale), then units, a unit row, numbers that may be read two ways and
 #: rows whose limits could not be set (unit, formula); then the reading of the
-#: headers; then other row errors; then remarks about single rows and cells.
+#: headers; then other row errors; then the unit notes, one per column (where a unit
+#: was taken from or converted to: information, decision K1); then remarks about
+#: single rows and cells.
 _RANK_SCALE = 0
 _RANK_LIMITS = 1
 _RANK_HEADER = 2
 _RANK_ROW_ERROR = 3
-_RANK_ROW = 4
+_RANK_UNIT_INFO = 4
+_RANK_ROW = 5
 
 
 def _in_order(ranked: list[tuple[int, str]]) -> list[str]:
@@ -1390,6 +1436,7 @@ def _parse_specs(
         return (), [(_RANK_ROW_ERROR, e) for e in errors], [(_RANK_HEADER, w) for w in warnings]
 
     ranked: list[tuple[int, str]] = [(_RANK_HEADER, w) for w in warnings]
+    unit_notes = _UnitNotes()
     ranked_errors: list[tuple[int, str]] = []
     decimal_comma = bool(frame.attrs.get("decimal_comma", True))
     physical = frame.attrs.get("row_numbers")
@@ -1446,7 +1493,7 @@ def _parse_specs(
             before = len(problems)
             converted, unit = _convert_header_units(
                 {"nominal": nominal, "tol": tol, "tol_plus": tol_plus, "tol_minus": tol_minus},
-                unit, header_units, number, problems, limit_notes,
+                unit, header_units, number, problems, unit_notes,
             )
             limit_problem = limit_problem or len(problems) > before
             nominal, tol = converted["nominal"], converted["tol"]
@@ -1577,6 +1624,7 @@ def _parse_specs(
                 error=message,
             )
         )
+    ranked += [(_RANK_UNIT_INFO, w) for w in unit_notes.messages()]
     return tuple(specs), ranked_errors, ranked
 
 

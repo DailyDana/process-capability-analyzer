@@ -691,3 +691,50 @@ class TestToleranceUnitWithoutUnitColumn:
     def test_exponents_and_per_units_are_taken(self, header):
         si = _with_specs(f"characteristic;nominal;{header};n\nA;10;0,2;1\n")
         assert si.specs[0].error is None and si.specs[0].lsl == pytest.approx(9.8)
+
+
+# ---------------------------------------------------------------------------
+# Closing patch (K1-K3)
+# ---------------------------------------------------------------------------
+class TestUnitNotesPerColumn:
+    """K1: unit notes are one per column and come after the header warnings."""
+
+    def _book(self, rows: int) -> bytes:
+        rng = np.random.RandomState(1)
+        names = [f"K{i:02d}" for i in range(rows)]
+        data = [names] + [[float(v) for v in rng.normal(10, 0.01, rows)] for _ in range(30)]
+        specs = [["Characteristic", "Nominal", "Tolerance (mm)", "LSL", "Üst Spec", "n"]]
+        specs += [[nm, 10, 0.05, None, None, 1] for nm in names[:-1]]
+        specs.append([names[-1], None, None, 9.95, 10.05, 1])
+        return _xlsx({"Data": data, "Specs": specs})
+
+    def test_one_note_for_the_column_and_the_header_warning_first(self):
+        si = load_study(self._book(40), "f.xlsx")
+        taken = [w for w in si.warnings if "unit taken from" in w]
+        assert taken == ["Rows 2-40: unit taken from the tolerance header: 'mm' (column "
+                         "'Tolerance (mm)') for 39 rows, as the characteristic has no unit of its own."]
+        assert "Üst Spec" in si.warnings[0]
+        assert si.warnings.index(taken[0]) > 0
+
+    def test_console_shows_the_unrecognised_header(self, tmp_path, capsys):
+        book = tmp_path / "f.xlsx"
+        book.write_bytes(self._book(40))
+        cli.main(["study", str(book), "--out", str(tmp_path / "r.pdf"), "--quiet"])
+        assert "Üst Spec" in capsys.readouterr().err
+
+    def test_report_keeps_the_header_warning_with_500_rows(self):
+        from app.reporting.study_pdf import listed_warnings
+        si = load_study(self._book(500), "f.xlsx")
+        shown, hidden = listed_warnings(si.warnings)
+        assert hidden == 0 and any("Üst Spec" in w for w in shown)
+        assert len([w for w in si.warnings if "unit taken from" in w]) == 1
+
+    def test_conversion_note_per_column_with_an_example(self):
+        si, _ = _tol_study("characteristic;nominal;Tolerans (µm);Birim;n", "Çap;25;12;mm;1")
+        (note,) = [w for w in si.warnings if "converted" in w]
+        assert note.startswith("Row 2:") and "12 µm is 0.012 mm" in note
+
+    def test_row_ranges(self):
+        from app.services.study_loader import _row_ranges
+        assert _row_ranges([2, 3, 4, 7, 9, 10]) == "2-4, 7, 9-10"
+        assert _row_ranges([5]) == "5"
