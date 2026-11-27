@@ -23,6 +23,7 @@ as their ``.value`` strings.
 from __future__ import annotations
 
 import io
+import math
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Optional, Sequence
@@ -38,6 +39,7 @@ from app.reporting.fonts import FONT_BOLD, FONT_REGULAR, register_fonts
 from app.reporting.pdf_report import (
     HEADING_TEXT_LIMIT,
     LIST_TEXT_BUDGET,
+    PARAGRAPH_TEXT_LIMIT,
     NA,
     _LIMIT_RED,
     _OK_GREEN,
@@ -120,9 +122,11 @@ _MARGIN_X = 18 * mm
 _FRAME_WIDTH = _PAGE_WIDTH - 2 * _MARGIN_X
 #: Summary table in the PDF: every column but "Note" (the notes are listed under
 #: the table, so long words are never broken in a narrow column). Widths in mm
-#: add up to the frame width (174 mm); every cell is one plain line.
+#: add up to the frame width (174 mm); every cell is one plain line. The rank, n and
+#: index columns hold rank 999, n = 9 999 999 and any index (in its shortest form)
+#: without cutting; only the name and unit are cut with "…".
 _SUMMARY_PDF_COLUMNS = (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
-_SUMMARY_WIDTHS_MM = (8, 31, 11, 12, 11, 12, 16, 16, 16, 16, 25)
+_SUMMARY_WIDTHS_MM = (8, 32, 14, 14, 11, 12, 15, 15, 15, 15, 23)
 _SUMMARY_FONT_SIZE = 7.5
 _SUMMARY_PADDING = 3  # points, left and right
 _INDEX_COLUMNS = (6, 7, 8, 9)
@@ -237,19 +241,32 @@ def summary_table(study: "StudyOutcome") -> tuple[list[str], list[list[str]]]:
     return list(_SUMMARY_HEADER), rows
 
 
-def _fit_index(shown: str, value: object, width: float, font: str, size: float) -> str:
-    """An index cell that fits its column: as shown, else in a shorter number format."""
-    if stringWidth(shown, font, size) <= width:
-        return shown
-    try:
+def _fits(text: str, width: float, font: str, size: float) -> bool:
+    return stringWidth(text, font, size) <= width
+
+
+def _fit_number(value: object, width: float, font: str, size: float) -> str:
+    """A number cell that fits its column without cutting a digit.
+
+    Indices: 3 decimals, then fewer decimals (``-2949.123`` -> ``-2949.1`` ->
+    ``-2949``), then the exponent form (``3.3e+08``, ``-1e+300``); no
+    thousands separator. Missing and non-finite values as in the table
+    (``n/a``, ``+inf``, ``-inf``, ``NaN``). Whole numbers (rank, n) as digits.
+    """
+    if value is None or isinstance(value, bool):
+        return _num(value, 3)
+    if isinstance(value, int):
+        candidates = [str(value)] + [format(value, spec) for spec in (".3g", ".2g", ".1g", ".0e")]
+    else:
         x = float(value)
-    except (TypeError, ValueError):
-        return fit_width(shown, width, font, size)
-    for spec in (".3g", ".2g", ".1g"):
-        short = format(x, spec)
-        if stringWidth(short, font, size) <= width:
-            return short
-    return fit_width(shown, width, font, size)
+        if not math.isfinite(x):
+            return _num(x, 3)
+        candidates = [format(x, f".{d}f") for d in (3, 1, 0)]   # decision 2: 3, then 1, then 0
+        candidates += [format(x, spec) for spec in (".3g", ".2g", ".1g", ".0e")]
+    for text in candidates:
+        if _fits(text, width, font, size):
+            return text
+    return candidates[-1]  # the columns are sized so that this never happens (tested)
 
 
 def _summary_flowable(study: "StudyOutcome") -> list:
@@ -269,7 +286,12 @@ def _summary_flowable(study: "StudyOutcome") -> list:
             room = widths[k] - 2 * _SUMMARY_PADDING
             font = FONT_BOLD if (c == 10 and raw_row["status"] in _STATUS_COLOURS) else FONT_REGULAR
             if c in _INDEX_COLUMNS:
-                cells.append(_fit_index(row[c], raw_row[keys[c - 6]], room, font, size))
+                cells.append(_fit_number(raw_row[keys[c - 6]], room, font, size))
+            elif c == 0:
+                cells.append(_fit_number(int(raw_row["rank"]), room, font, size))
+            elif c == 3:
+                n = raw_row["n"]
+                cells.append(NA if n is None else _fit_number(int(n), room, font, size))
             else:
                 cells.append(fit_width(row[c], room, font, size))
         data.append(cells)
@@ -367,7 +389,7 @@ def _not_analysed(story: list, study: "StudyOutcome") -> None:
             "These characteristics have a specification but could not be analysed:", _U_BODY))
         used = listed = 0
         for r in failed:
-            reason = cell_text(r.outcome.error or "No reason was given.")
+            reason = cell_text(r.outcome.error or "No reason was given.", PARAGRAPH_TEXT_LIMIT)
             if listed >= MAX_LISTED_ITEMS or (listed and used + len(reason) > LIST_TEXT_BUDGET):
                 break
             name = cell_text(_shown_name(_name(r)), HEADING_TEXT_LIMIT)

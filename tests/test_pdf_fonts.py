@@ -255,10 +255,14 @@ class TestSafeText:
     def test_format_characters_and_missing_glyphs_become_visible(self):
         assert clean_text("a\ufeffb") == "a[U+FEFF]b"           # BOM
         assert clean_text("a\u200bb\u2060c") == "a[U+200B]b[U+2060]c"
-        assert clean_text("soft\u00adhyphen") == "soft[U+00AD]hyphen"
+        assert clean_text("soft\u00adhyphen") == "softhyphen"  # dropped (decision 4)
         assert clean_text("\u76f4\u5f84 \U0001f527") == "[U+76F4][U+5F84] [U+1F527]"
         for s in ("ığşİçöüĞŞ", "σ ≥ − ≤ × ² ⁶ Φ", "X̄–R — é ß Ø µ", "↵ ⇥ …"):
             assert clean_text(s) == s
+
+    def test_soft_hyphen_is_dropped(self):
+        assert clean_text("Bore\u00addiameter") == "Borediameter"
+        assert clean_text("a\u00ad\u200bb") == "a[U+200B]b"
 
     def test_bom_does_not_hide_text_from_extraction(self):
         text = _text(_pdf("ab\ufeffcd"))
@@ -355,18 +359,22 @@ STORY_600_B2EBF8D = "43ac86ee66ade611001c35ddc3d9711717acf7ccec0bb94ecf76e627b87
 _CUT = re.compile(r"^(\d+(?:, \d+)*) … \(\+([\d,]+) more\)$")
 
 
-def _shift_bundle(n: int, *, sd: float = 0.2, shift: float = 0.8, seed: int = 5):
+def _shift_bundle(n: int, *, sd: float = 0.2, shift: float = 0.8, seed: int = 5,
+                  offset: int = 0, rule_set: RuleSet = RuleSet.NELSON):
+    """I-MR data with a lasting shift half way; ``offset`` is added to the row numbers."""
     rng = np.random.RandomState(seed)
     half = n // 2
     raw = list(np.round(np.r_[rng.normal(10, sd, half), rng.normal(10 + shift, sd, n - half)], 4))
     cleaning = clean_column(raw)
     spec, _, _ = make_spec(usl=11.5, lsl=8.5, nominal=10.0, unit="mm")
-    request = AnalysisRequest(values=tuple(cleaning.values), original_indices=tuple(cleaning.used_indices),
-                              chart_kind=ChartKind.IMR, subgroup_size=1, spec=spec, unit="mm")
+    request = AnalysisRequest(values=tuple(cleaning.values),
+                              original_indices=tuple(i + offset for i in cleaning.used_indices),
+                              chart_kind=ChartKind.IMR, subgroup_size=1, spec=spec, unit="mm",
+                              rule_set=rule_set)
     outcome = run_analysis(request)
     bundle = bundle_from_outcome(outcome, meta=ExportMeta(characteristic="Bore", unit="mm", timestamp="t"),
                                  values=request.values, cleaning=cleaning, chart_kind=request.chart_kind,
-                                 rule_set=RuleSet.NELSON)
+                                 rule_set=rule_set)
     return bundle, outcome
 
 
@@ -392,6 +400,51 @@ def _obs_cells(bundle, outcome) -> list[tuple[tuple[int, ...], str]]:
     return list(zip((tuple(v.indices) for v in bundle.violations), cells))
 
 
+def _violations_table(bundle, outcome) -> Table:
+    story = _story(bundle, outcome.chart_models)
+    return next(f for f in story if isinstance(f, Table) and f._cellvalues[0][0] == "Rule ID")
+
+
+def _first(cell):
+    while isinstance(cell, (list, tuple)):
+        cell = cell[0]
+    return cell
+
+
+class TestViolationsTableLayout:
+    def test_every_cell_stays_in_its_column(self):
+        from app.spc.rules import Direction
+
+        # RuleSet.ALL: Western Electric and Nelson violations, both directions.
+        bundle, outcome = _shift_bundle(600, rule_set=RuleSet.ALL)
+        table = _violations_table(bundle, outcome)
+        widths = table._colWidths
+        assert sum(widths) <= pdf_report._FRAME_WIDTH
+        seen_sets = set()
+        for r, row in enumerate(table._cellvalues):
+            for c, cell in enumerate(row):
+                st = table._cellStyles[r][c]
+                room = widths[c] - st.leftPadding - st.rightPadding
+                cell = _first(cell)
+                if isinstance(cell, str):
+                    assert pdfmetrics.stringWidth(cell, st.fontname, st.fontsize) <= room, (r, c, cell)
+                    if c == 2:
+                        seen_sets.add(cell)
+                else:  # wrapped Paragraph: its longest unbreakable word fits
+                    assert cell.minWidth() <= room, (r, c, cell.getPlainText()[:40])
+        assert "western_electric" in seen_sets
+        # every value these plain columns can hold, in the body style of the table
+        body = table._cellStyles[1][2]
+        for c, values in ((2, [v.value for v in RuleSet]), (3, [d.value for d in Direction])):
+            room = widths[c] - body.leftPadding - body.rightPadding
+            for v in values:
+                assert pdfmetrics.stringWidth(v, body.fontname, body.fontsize) <= room, v
+        # the longest rule name and explanation of this report wrap inside their columns
+        longest = max((v.explanation for v in bundle.violations), key=len)
+        assert pdf_report._p(pdf_report.para_text(longest), pdf_report._U_CELL).minWidth() <= \
+            widths[5] - body.leftPadding - body.rightPadding
+
+
 class TestAffectedObservations:
     def test_600_readings_print_as_before_task_4(self):
         import hashlib
@@ -403,10 +456,12 @@ class TestAffectedObservations:
         digest = hashlib.sha256(json.dumps(lines, ensure_ascii=False).encode("utf-8")).hexdigest()
         assert digest == STORY_600_B2EBF8D
 
-    @pytest.mark.parametrize("n", [2_000, 20_000])
-    def test_long_lists_are_cut_between_indices(self, n):
-        # sd 0.05 and a large shift: one run of n/2 points above the centre line.
-        bundle, outcome = _shift_bundle(n, sd=0.05, shift=1.0)
+    @pytest.mark.parametrize("offset", [0, 10_000])
+    def test_long_lists_are_cut_between_indices(self, offset):
+        # sd 0.05 and a large shift: one run of 1 000 points above the centre line;
+        # with the offset the row numbers have five digits (10 000-11 999).
+        n = 2_000
+        bundle, outcome = _shift_bundle(n, sd=0.05, shift=1.0, offset=offset)
         cells = _obs_cells(bundle, outcome)                   # builds the PDF: no LayoutError
         n_cut = 0
         for indices, text in cells:
@@ -420,8 +475,8 @@ class TestAffectedObservations:
             assert int(m.group(2).replace(",", "")) == len(indices) - len(shown)
             assert len(shown) >= 50
         assert n_cut >= 1
-        if n == 20_000:
-            assert max(len(ix) for ix, _ in cells) >= 9_000
+        if offset:
+            assert min(min(ix) for ix, _ in cells) >= 10_000
 
     def test_cut_list_fits_the_cell_height(self):
         register_fonts()

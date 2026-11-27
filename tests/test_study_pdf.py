@@ -11,6 +11,7 @@ resource or unexpected image.
 from __future__ import annotations
 
 import io
+import math
 import re
 import subprocess
 import sys
@@ -22,13 +23,14 @@ import pytest
 from pypdf import PdfReader
 from reportlab.platypus import SimpleDocTemplate, Table
 
-from app.reporting.pdf_report import HEADING_TEXT_LIMIT, _num, clean_text
+from app.reporting.pdf_report import HEADING_TEXT_LIMIT, PARAGRAPH_TEXT_LIMIT, _num, clean_text
 from app.reporting.study_pdf import (
     DEFAULT_TITLE,
     MAX_LISTED_ITEMS,
     STATUS_LABELS,
     STUDY_MAX_EXCLUSION_NOTES,
     UNNAMED,
+    _FRAME_WIDTH,
     SUMMARY_KEYS,
     StudyMeta,
     build_study_pdf_bytes,
@@ -512,6 +514,53 @@ class TestSummaryLayout:
         assert "e+" in huge and float(huge) == pytest.approx(raw["Huge"]["cp"], rel=0.05)
         assert float(rows["Negative large"][9]) == pytest.approx(raw["Negative large"]["ppk"], rel=0.05)
 
+    def test_numbers_are_never_cut(self, wide_study, monkeypatch):
+        # Realistic maxima: rank 999, n = 9 999 999, very large and very small indices.
+        from app.reporting import study_pdf
+
+        real = study_pdf.summary_rows(wide_study)
+        fake = []
+        values = [-2949.123, 1248.677, 3.3e8, -1.0e300, 5e-324, 99_700.0, -0.125, float("inf"), None]
+        for k, row in enumerate(real):
+            row = dict(row, rank=999 - k, n=9_999_999 - k, cp=values[k % len(values)],
+                       cpk=values[(k + 1) % len(values)], pp=values[(k + 2) % len(values)],
+                       ppk=values[(k + 3) % len(values)])
+            fake.append(row)
+        monkeypatch.setattr(study_pdf, "summary_rows", lambda study: fake)
+        table = _summary(study_pdf._summary_flowable(wide_study))
+        for row, raw in zip(table._cellvalues[1:], fake):
+            assert row[0] == str(raw["rank"]) and row[3] == str(raw["n"])
+            for c, key in zip((6, 7, 8, 9), ("cp", "cpk", "pp", "ppk")):
+                cell, x = row[c], raw[key]
+                assert not cell.endswith("…") and "," not in cell, cell
+                if x is None:
+                    assert cell == "n/a"
+                elif not math.isfinite(x):
+                    assert cell in ("+inf", "-inf", "NaN")
+                else:
+                    assert float(cell) == pytest.approx(x, rel=0.5, abs=1e-300), (cell, x)
+        cells = {raw["cp"]: row[6] for row, raw in zip(table._cellvalues[1:], fake)}
+        assert cells[-2949.123] == "-2949.1"          # fewer decimals before an exponent
+        assert cells[1248.677] == "1248.677"          # no thousands separator
+        assert cells[-0.125] == "-0.125"
+
+    def test_large_n_end_to_end(self):
+        s = run_study(_frame({"Big": _normal(3, 10.0, 0.3, 120_000)}),
+                      [CharacteristicSpec("Big", lsl=8.0, usl=12.0)])
+        story, data = _captured_story(s)
+        row = _summary(story)._cellvalues[1]
+        assert row[3] == "120000"
+        assert "120000" in " ".join(_pages(data)[:2])
+
+    @pytest.mark.parametrize("unit", ["mm/min", "N·mm", "µm/m", "kg/m³"])
+    def test_common_units_are_not_cut(self, unit):
+        s = run_study(_frame({"Bore": _normal(1, 10.0, 0.3, 100)}),
+                      [CharacteristicSpec("Bore", lsl=8.0, usl=12.0, unit=unit)])
+        story, _ = _captured_story(s)
+        table = _summary(story)
+        assert table._cellvalues[1][2] == unit
+        assert sum(table._colWidths) <= _FRAME_WIDTH + 1e-6
+
     def test_notes_are_listed_under_the_table(self):
         values = _normal(5, 10.0, 0.3, 100)
         values[12] = None
@@ -550,6 +599,15 @@ class TestListBudgets:
         assert "more notes not listed" in text
         base = len(_pages(build_study_pdf_bytes(study)))
         assert len(PdfReader(io.BytesIO(data)).pages) <= base + 12
+
+    def test_a_long_reason_is_printed_whole(self):
+        reason = "Row 2: " + " ".join(f"word{i}" for i in range(500))        # about 4 000 characters
+        assert 3_000 < len(reason) <= PARAGRAPH_TEXT_LIMIT
+        s = run_study(_frame({"A": [1.0]}), [CharacteristicSpec("F", error=reason)])
+        text = " ".join(_pages(build_study_pdf_bytes(s)))
+        # the paragraph may run over a page break (the footer sits in between)
+        words = re.findall(r"word\d+", text)
+        assert words == [f"word{i}" for i in range(500)] and "truncated" not in text
 
     def test_many_failed_characteristics_with_long_reasons(self):
         specs = [CharacteristicSpec(f"F{i}", error="Row 2: " + "bad " * 20_000) for i in range(100)]

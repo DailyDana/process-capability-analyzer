@@ -126,9 +126,9 @@ def _glyph_set() -> frozenset:
 def clean_text(value: object) -> str:
     """``str(value)`` made safe to draw: identity for ordinary text.
 
-    Line breaks become `` ↵ ``, tabs `` ⇥ ``. Control and format characters
+    Line breaks become `` ↵ ``, tabs `` ⇥ ``; a soft hyphen is dropped. Control and format characters
     (Unicode categories Cc and Cf: bidirectional controls such as U+202E,
-    zero-width space, BOM, soft hyphen) and characters the report font has no
+    zero-width space, BOM) and characters the report font has no
     glyph for (CJK, emoji) become a visible ``[U+XXXX]``; an unpaired
     surrogate becomes U+FFFD.
     """
@@ -142,6 +142,8 @@ def clean_text(value: object) -> str:
     out = []
     for ch in text:
         cp = ord(ch)
+        if cp == 0xAD:
+            continue  # soft hyphen (e.g. pasted from Word): dropped, it is only a break hint
         if 0xD800 <= cp <= 0xDFFF:
             out.append("�")
         elif unicodedata.category(ch) in ("Cc", "Cf") or (cp > 0x7E and cp not in glyphs):
@@ -432,7 +434,9 @@ def _descriptive(story: list, bundle: AnalysisBundle) -> None:
 
 
 #: Width of the violations table's "Affected obs." column, and the table's cell padding.
-_INDEX_COLUMN_WIDTH = 42 * mm
+_INDEX_COLUMN_WIDTH = 38 * mm
+#: Width of the text frame (A4 with 18 mm side margins).
+_FRAME_WIDTH = A4[0] - 36 * mm
 _CELL_PADDING = 10.0
 
 
@@ -532,7 +536,7 @@ def _spc(story: list, bundle: AnalysisBundle,
                 _p(para_text(v.explanation, CELL_TEXT_LIMIT), _U_CELL),
             ])
         t = Table(data,
-                  colWidths=[14 * mm, 30 * mm, 18 * mm, 14 * mm, _INDEX_COLUMN_WIDTH, 52 * mm],
+                  colWidths=[15 * mm, 26 * mm, 27 * mm, 19 * mm, _INDEX_COLUMN_WIDTH, 45 * mm],
                   repeatRows=1)
         t.setStyle(_U_TABLE_STYLE)
         story.append(t)
