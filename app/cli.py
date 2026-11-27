@@ -61,6 +61,7 @@ try:
         SUMMARY_KEYS,
         StudyMeta,
         build_study_pdf_bytes,
+        listed_warnings,
         summary_rows,
         summary_table,
     )
@@ -398,11 +399,21 @@ def _out(text: str) -> None:
 
 
 def _print_warnings(items: Sequence[str]) -> None:
+    """The first loader warnings (most important first); the count of the rest.
+
+    "See the report" only when the report lists every warning not printed here
+    (decision F3); otherwise how many are in neither.
+    """
     for item in items[:MAX_CONSOLE_WARNINGS]:
         _err(f"warning: {console_text(item)}")
     more = len(items) - MAX_CONSOLE_WARNINGS
     if more > 0:
-        _err(f"warning: … and {more} more; see the report.")
+        _, not_in_report = listed_warnings(items)
+        if not_in_report:
+            _err(f"warning: … and {more} more not shown here; {not_in_report} of them are "
+                 "not in the report either.")
+        else:
+            _err(f"warning: … and {more} more; see the report.")
 
 
 def _is_glyph_warning(message: warnings.WarningMessage) -> bool:

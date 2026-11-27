@@ -77,6 +77,7 @@ __all__ = [
     "StudyMeta",
     "summary_rows",
     "summary_table",
+    "listed_warnings",
     "build_study_pdf_bytes",
 ]
 
@@ -483,6 +484,17 @@ def _not_analysed(story: list, study: "StudyOutcome") -> None:
         _bullets(story, list(study.unspecified_columns), HEADING_TEXT_LIMIT, "columns")
 
 
+def listed_warnings(warnings: Sequence[str]) -> tuple[list[str], int]:
+    """The loader notes the report lists (cleaned, clipped), and how many it leaves out.
+
+    The one place the cut is made: at most :data:`MAX_LISTED_ITEMS` notes and
+    ``LIST_TEXT_BUDGET`` characters, taken from the start of the list (the
+    loader puts the most important first). The console uses it to say whether
+    the report has the notes it does not print.
+    """
+    return budgeted([str(w) for w in warnings], MAX_LISTED_ITEMS, per_item=WARNING_TEXT_LIMIT)
+
+
 def _warnings(story: list, warnings: Sequence[str]) -> None:
     if not warnings:
         return
@@ -492,7 +504,11 @@ def _warnings(story: list, warnings: Sequence[str]) -> None:
         "What the loader noticed in the data and specification files "
         "(values it could not read with certainty, ignored columns, rows with errors).",
         _U_SMALL))
-    _bullets(story, list(warnings), WARNING_TEXT_LIMIT, "notes")
+    shown, hidden = listed_warnings(warnings)
+    for item in shown:
+        story.append(_p(f"• {_xml_escape(item)}", _U_SMALL))
+    if hidden > 0:
+        story.append(_p(f"… and {hidden:,} more notes not listed.", _U_SMALL))
 
 
 def _characteristic(

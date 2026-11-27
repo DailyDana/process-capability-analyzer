@@ -1135,12 +1135,43 @@ def _convert_header_units(
     return out, unit
 
 
+#: How important a loader warning is (decision F3), most important first. The lists
+#: shown to the user (console, PDF) are cut from the end, so what changes a number of
+#: the study or the limits of a characteristic must come first: a value far outside
+#: its limits (scale), then units, a unit row, numbers that may be read two ways and
+#: rows whose limits could not be set (unit, formula); then the reading of the
+#: headers; then other row errors; then remarks about single rows and cells.
+_RANK_SCALE = 0
+_RANK_LIMITS = 1
+_RANK_HEADER = 2
+_RANK_ROW_ERROR = 3
+_RANK_ROW = 4
+
+
+def _in_order(ranked: list[tuple[int, str]]) -> list[str]:
+    """Warnings most important first; the order within a rank is kept (stable sort)."""
+    return [text for _, text in sorted(ranked, key=lambda item: item[0])]
+
+
 def parse_specs(
     frame: pd.DataFrame,
     *,
     units: Optional[dict[str, str]] = None,
 ) -> tuple[tuple[CharacteristicSpec, ...], list[str], list[str]]:
-    """Turn a specification table into specs, errors and warnings.
+    """Turn a specification table into specs, errors and warnings (see ``_parse_specs``).
+
+    The warnings come most important first (``_in_order``).
+    """
+    specs, errors, warnings = _parse_specs(frame, units=units)
+    return specs, [e for _, e in errors], _in_order(warnings)
+
+
+def _parse_specs(
+    frame: pd.DataFrame,
+    *,
+    units: Optional[dict[str, str]] = None,
+) -> tuple[tuple[CharacteristicSpec, ...], list[tuple[int, str]], list[tuple[int, str]]]:
+    """Turn a specification table into specs, errors and warnings, each with its rank.
 
     Headers are recognised by a mapping (English and Turkish names; case,
     punctuation, a unit in brackets at the end and the Turkish ``İ``/``ı`` do
@@ -1220,8 +1251,10 @@ def parse_specs(
             "The specification table has no 'characteristic' column (also accepted: "
             f"karakteristik, name, ad). Columns found: {found}."
         )
-        return (), errors, warnings
+        return (), [(_RANK_ROW_ERROR, e) for e in errors], [(_RANK_HEADER, w) for w in warnings]
 
+    ranked: list[tuple[int, str]] = [(_RANK_HEADER, w) for w in warnings]
+    ranked_errors: list[tuple[int, str]] = []
     decimal_comma = bool(frame.attrs.get("decimal_comma", True))
     physical = frame.attrs.get("row_numbers")
     if not isinstance(physical, list) or len(physical) != len(frame):
@@ -1236,10 +1269,11 @@ def parse_specs(
         name = _name_text(cell(row, "characteristic"))
         if not name:
             if any(not _is_blank(v) for v in row):
-                warnings.append(f"Row {number}: has no characteristic name and was skipped.")
+                ranked.append((_RANK_ROW, f"Row {number}: has no characteristic name and was skipped."))
             continue
         problems: list[str] = []
         row_warnings: list[str] = []
+        limit_notes: list[str] = []    # about the unit or the limits of the characteristic (F3)
 
         unit_cell = cell(row, "unit")
         unit = None if _is_blank(unit_cell) else _name_text(unit_cell) or None
@@ -1247,7 +1281,7 @@ def parse_specs(
         if unit is None:
             unit = row_unit
         elif row_unit is not None and not _same_unit(unit, row_unit):
-            row_warnings.append(
+            limit_notes.append(
                 f"Row {number}: the unit '{unit}' of '{name}' differs from '{row_unit}' in the "
                 "unit row of the data; the unit of the specification table was used."
             )
@@ -1263,11 +1297,14 @@ def parse_specs(
 
         lsl, usl, nominal = limit("lsl"), limit("usl"), limit("nominal")
         tol, tol_plus, tol_minus = limit("tol"), limit("tol_plus"), limit("tol_minus")
+        limit_problem = False
         if header_units:
+            before = len(problems)
             converted, unit = _convert_header_units(
                 {"nominal": nominal, "tol": tol, "tol_plus": tol_plus, "tol_minus": tol_minus},
-                unit, header_units, number, problems, row_warnings,
+                unit, header_units, number, problems, limit_notes,
             )
+            limit_problem = len(problems) > before
             nominal, tol = converted["nominal"], converted["tol"]
             tol_plus, tol_minus = converted["tol_plus"], converted["tol_minus"]
 
@@ -1358,7 +1395,8 @@ def parse_specs(
         message = f"Row {number}: " + " ".join(problems) if problems else None
         if message:
             errors.append(message)
-        warnings.extend(row_warnings)
+            ranked_errors.append((_RANK_LIMITS if limit_problem else _RANK_ROW_ERROR, message))
+        ranked += [(_RANK_LIMITS, w) for w in limit_notes] + [(_RANK_ROW, w) for w in row_warnings]
         specs.append(
             CharacteristicSpec(
                 name=name,
@@ -1371,7 +1409,7 @@ def parse_specs(
                 error=message,
             )
         )
-    return tuple(specs), errors, warnings
+    return tuple(specs), ranked_errors, ranked
 
 
 # ---------------------------------------------------------------------------
@@ -1499,10 +1537,10 @@ def _load_study(
     except ValueError as exc:
         raise ValueError(f"The specification table is unusable: {exc}") from None
 
-    specs, errors, warnings = parse_specs(spec_frame, units=row_units)
+    specs, errors, warnings = _parse_specs(spec_frame, units=row_units)
     if not specs:
         raise ValueError(
-            "; ".join(errors)
+            "; ".join(e for _, e in errors)
             if errors
             else f"The specification table ({spec_label}) has no characteristic rows."
         )
@@ -1510,7 +1548,12 @@ def _load_study(
         ok=True,
         frame=frame,
         specs=specs,
-        warnings=tuple(data_warnings + warnings + errors + _scale_warnings(frame, specs)),
+        warnings=tuple(_in_order(
+            [(_RANK_SCALE, w) for w in _scale_warnings(frame, specs)]
+            + [(_RANK_LIMITS, w) for w in data_warnings]
+            + warnings
+            + errors
+        )),
         source_name=filename,
     )
 

@@ -198,3 +198,61 @@ class TestToleranceUnit:
         si, r = _tol_study("characteristic;Nominal (µm);Tol (µm);unit;n", "Çap;25000;12;mm;1")
         assert (r.spec.lsl, r.spec.usl) == (pytest.approx(24.988), pytest.approx(25.012))
         assert r.spec.nominal == pytest.approx(25.0)
+
+
+# ---------------------------------------------------------------------------
+# F3: the order warnings are cut in
+# ---------------------------------------------------------------------------
+_SCALE = "more than 100 times beyond"
+
+
+def _many_warnings_book(n_unknown: int, header_length: int = 12) -> bytes:
+    """A scale problem (B is 750 times its USL) behind many unrecognised spec columns."""
+    rng = np.random.RandomState(9)
+    data = [["A", "B"]] + [[float(rng.normal(10, 0.01)), float(rng.normal(1500, 1))]
+                           for _ in range(30)]
+    unknown = [f"Bilinmeyen{i}".ljust(header_length, "x") for i in range(n_unknown)]
+    specs = [["characteristic", "lsl", "usl", "n"] + unknown, ["A", 9.9, 10.1, 1], ["B", 1, 2, 1]]
+    return _xlsx({"Data": data, "Specs": specs})
+
+
+class TestWarningOrder:
+    def test_scale_warning_comes_before_header_notes(self):
+        si = load_study(_many_warnings_book(205), "w.xlsx")
+        assert _SCALE in si.warnings[0]
+        assert len(si.warnings) == 206
+
+    def test_order_of_kinds(self):
+        from app.services.study_loader import parse_specs  # noqa: F401 - public API unchanged
+        si = load_study(_many_warnings_book(3), "w.xlsx")
+        kinds = ["scale" if _SCALE in w else "header" for w in si.warnings]
+        assert kinds == ["scale", "header", "header", "header"]
+
+    @pytest.mark.parametrize("n_unknown,length", [(205, 12), (120, 250)])
+    def test_pdf_keeps_the_scale_warning_when_it_cuts(self, n_unknown, length):
+        from app.reporting.study_pdf import listed_warnings
+        si = load_study(_many_warnings_book(n_unknown, length), "w.xlsx")
+        shown, hidden = listed_warnings(si.warnings)
+        assert hidden > 0 and len(shown) + hidden == len(si.warnings)
+        assert _SCALE in shown[0]
+
+
+class TestConsoleWarningCut:
+    def _run(self, tmp_path, capsys, n_unknown, length=12):
+        from app.cli import main
+        book = tmp_path / "w.xlsx"
+        book.write_bytes(_many_warnings_book(n_unknown, length))
+        code = main(["study", str(book), "--out", str(tmp_path / "r.pdf"), "--quiet"])
+        return code, capsys.readouterr().err
+
+    def test_console_shows_the_scale_warning_first(self, tmp_path, capsys):
+        _, err = self._run(tmp_path, capsys, 30)
+        lines = [l for l in err.splitlines() if l.startswith("warning:")]
+        assert _SCALE in lines[0]
+        assert lines[-1] == "warning: … and 11 more; see the report."
+
+    def test_console_does_not_send_to_the_report_when_it_cuts_too(self, tmp_path, capsys):
+        _, err = self._run(tmp_path, capsys, 205)
+        last = [l for l in err.splitlines() if l.startswith("warning:")][-1]
+        assert "see the report" not in last
+        assert "186 more" in last and "6 of them are not in the report either" in last
