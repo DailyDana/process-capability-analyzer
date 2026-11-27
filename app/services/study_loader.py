@@ -629,33 +629,54 @@ _CHART_ALIASES = {
 }
 
 
-#: Minus-like characters in a header: hyphen, minus sign, en dash, em dash.
-_HEADER_MINUS = "-−–—"
+#: Dash-like characters in a header, all read as a minus (decision 25): hyphen-minus,
+#: hyphen, non-breaking hyphen, figure dash, en dash, em dash, minus sign, small and
+#: full-width hyphen-minus.
+_HEADER_MINUS = "".join(map(chr, (0x2D, 0x2010, 0x2011, 0x2012, 0x2013, 0x2014, 0x2212, 0xFE63, 0xFF0D)))
 _BRACKET_GROUP = re.compile(r"[(\[]([^()\[\]]*)[)\]]")
-_SIGN_ONLY = set("+/ ±" + _HEADER_MINUS)
+_TOLERANCE_WORDS = ("tolerance", "tolerans", "tol")
+_UPPER_WORDS = ("upper", "plus", "arti", "üst", "ust")
+_LOWER_WORDS = ("lower", "minus", "eksi", "alt")
+#: A tolerance name once folded: an optional side word, the tolerance word, an optional side word.
+_TOLERANCE_NAME = re.compile(
+    "^({0})?({1})({0})?$".format("|".join(_UPPER_WORDS + _LOWER_WORDS), "|".join(_TOLERANCE_WORDS))
+)
+
+
+def _side_of_word(word: Optional[str]) -> Optional[str]:
+    if word in _UPPER_WORDS:
+        return "tol_plus"
+    if word in _LOWER_WORDS:
+        return "tol_minus"
+    return None
+
+
+def _lower_header(raw: Any) -> str:
+    """A header in lower case, Turkish ``İ``/``I``/``ı`` as ``i`` (no stray combining dot)."""
+    text = unicodedata.normalize("NFC", str(raw))
+    return text.replace("İ", "i").replace("I", "i").replace("ı", "i").lower()
 
 
 def _sign_marks(text: str) -> tuple[bool, bool]:
-    """Plus and minus markers in a header: ``(plus, minus)``.
+    """Plus and minus signs in a header: ``(plus, minus)`` (decision 25).
 
-    ``±`` is both. Hyphen, minus sign, en dash and em dash are the same minus.
-    A bracketed part is read as signs only when it holds nothing but sign marks
-    (``(+)``, ``(-)``, ``(+/-)``, ``(±)``); with anything else in it, it is a unit
-    (``(N - m)``, ``(10^-3 mm)``) and its signs are ignored. A sign between a
-    letter or digit on each side is a hyphen inside a word
-    (``Üst-Tolerans``), not a sign; ``+/-``, ``Tol -``, ``-Tol`` and ``Tol-`` are.
+    ``text`` is already lower case. ``±`` is always both. A ``+`` or a dash-like
+    character is not a sign when the first non-space character on each side is
+    a letter, a digit or ``^`` (a hyphen inside a word, ``Üst-Tolerans``, or
+    inside a unit, ``N-m``, ``N - m``, ``10^-3 mm``); everywhere else it is a sign
+    (``+/-``, ``-Tol``, ``Tol -``, ``(+)``, ``(-ve)``, ``(- mm)``, ``(+, mm)``).
+    Brackets make no difference.
     """
-    text = _BRACKET_GROUP.sub(
-        lambda m: m.group(0) if m.group(1).strip() and set(m.group(1)) <= _SIGN_ONLY else " ",
-        text,
-    )
+    def joins(char: str) -> bool:
+        return char.isalnum() or char == "^"
+
     plus = minus = "±" in text
     for index, char in enumerate(text):
         if char != "+" and char not in _HEADER_MINUS:
             continue
-        before = text[index - 1] if index else ""
-        after = text[index + 1] if index + 1 < len(text) else ""
-        if before.isalnum() and after.isalnum():
+        before = text[:index].rstrip()[-1:]
+        after = text[index + 1:].lstrip()[:1]
+        if before and after and joins(before) and joins(after):
             continue
         if char == "+":
             plus = True
@@ -664,32 +685,74 @@ def _sign_marks(text: str) -> tuple[bool, bool]:
     return plus, minus
 
 
-def _map_header(raw: Any) -> Optional[str]:
-    """Which specification column a header is, or None.
+def _classify_header(raw: Any) -> tuple[Optional[str], bool]:
+    """Which specification column a header is, and whether its words and signs disagree.
 
-    A unit or note in brackets at the end (``LSL (mm)``, ``n [pcs]``) is
-    ignored. Signs decide the side only of the plain tolerance (``tol``): plus
-    and minus together (``+/-``, ``±``) keep it symmetric, a lone plus makes it
-    ``tol_plus``, a lone minus ``tol_minus``. The named aliases (upper, lower,
-    plus, minus) keep their own side whatever signs the header has.
+    Returns ``(key, conflict)``; ``key`` is None for a header that is not
+    recognised. The steps, in this order:
+
+    1. Normalise: Turkish ``İ``/``I``/``ı`` to ``i``, lower case.
+    2. A unit or note in brackets at the end is dropped for the name
+       (``LSL (mm)``, ``n [pcs]``; decision 11). A name that is not a tolerance
+       name keeps its key whatever signs it carries (``LSL (-)`` is ``lsl``).
+    3. A tolerance name is the tolerance word with at most one side word
+       before or after it, once every bracket and every non-letter is taken
+       out (``Üst-Tolerans``, ``Tol Lower``, ``Tolerance Upper``, ``Tol (mm) +``).
+       Only that exact shape counts, so ``Upper Tolerance Limit``,
+       ``Tolerance Class`` and ``Tol Max`` stay unrecognised.
+    4. Side words (Upper/Lower, Plus/Minus, Üst/Alt, Artı/Eksi), in the name or
+       in a bracket (``Tol (alt)``, ``Tolerance (Upper)``), decide the side:
+       ``tol_plus`` or ``tol_minus``. Words for both sides make the header
+       unrecognised rather than guessed.
+    5. Without a side word the signs decide (see ``_sign_marks``): plus and
+       minus ``tol``, plus only ``tol_plus``, minus only ``tol_minus``, none ``tol``.
+    6. A side word against the signs (``Üst Tol (-)``, ``Upper Tol (+/-)``): the
+       word wins and ``conflict`` is True, so the caller warns.
+
+    A header that is only signs is the symmetric ``tol`` when it has both
+    (``+/-``, ``±``) and unrecognised otherwise.
     """
-    text = str(raw)
+    text = _lower_header(raw)
     base = text
     while True:
         stripped = _BRACKET_SUFFIX.sub("", base)
         if stripped == base or not stripped.strip():
             break
         base = stripped
-    plus, minus = _sign_marks(text)
     key = _HEADER_MAP.get(_fold(base))
-    if key is None and not _fold(base) and plus and minus:
-        return "tol"  # a header that is only a sign mark, like "+/-"
-    if key == "tol":
-        if plus and not minus:
-            return "tol_plus"
-        if minus and not plus:
-            return "tol_minus"
-    return key
+    if key is not None and key not in _TOLERANCE_KEYS:
+        return key, False
+
+    name, brackets = text, []
+    while True:
+        brackets += _BRACKET_GROUP.findall(name)
+        unbracketed = _BRACKET_GROUP.sub(" ", name)
+        if unbracketed == name:
+            break
+        name = unbracketed
+    plus, minus = _sign_marks(text)
+    by_signs = "tol" if plus == minus else ("tol_plus" if plus else "tol_minus")
+
+    match = _TOLERANCE_NAME.match(_fold(name))
+    if match is None:
+        if key is None and not _fold(name) and plus and minus:
+            return "tol", False  # a header that is only a sign mark, like "+/-"
+        return key, False
+    sides = {_side_of_word(match.group(1)), _side_of_word(match.group(3))}
+    for content in brackets:
+        sides |= {_side_of_word(_fold(word)) for word in re.findall(r"[^\W_]+", content)}
+    sides.discard(None)
+    if len(sides) > 1:
+        return None, False
+    if sides:
+        side = sides.pop()
+        return side, (plus or minus) and by_signs != side
+    return by_signs, False
+
+
+def _map_header(raw: Any) -> Optional[str]:
+    """Which specification column a header is, or None (see ``_classify_header``)."""
+    return _classify_header(raw)[0]
 
 
 def _number(value: Any, decimal_comma: bool = True) -> tuple[Optional[float], Optional[str]]:
@@ -767,8 +830,16 @@ def parse_specs(
     warnings: list[str] = []
     columns: dict[str, int] = {}
     for position, raw in enumerate(frame.columns):
-        key = _map_header(raw)
+        key, conflict = _classify_header(raw)
         label = _name_text(raw)
+        if conflict:
+            side = "upper" if key == "tol_plus" else "lower"
+            plus, minus = _sign_marks(_lower_header(raw))
+            signs = "plus and minus" if plus and minus else ("plus" if plus else "minus")
+            warnings.append(
+                f"Column '{label}' in the specification table names the {side} side but carries "
+                f"a {signs} sign; the side word was followed and it was read as {key}."
+            )
         if key is None:
             warnings.append(
                 f"Column '{label}' in the specification table was not recognised and was ignored."
@@ -1084,7 +1155,7 @@ def _beyond(median: float, limit: Optional[float], *, upper: bool) -> bool:
     is simply outside the limit (a negative clearance against a positive LSL),
     not a different scale.
     """
-    if limit is None or limit == 0 or median * limit <= 0:
+    if limit is None or limit == 0 or median == 0 or (median > 0) != (limit > 0):
         return False
     broken = median > limit if upper else median < limit
     return broken and _far_apart(median, limit)

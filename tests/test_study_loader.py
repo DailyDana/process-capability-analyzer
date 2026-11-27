@@ -778,17 +778,7 @@ class TestThousandsAndDecimals:
 class TestToleranceColumns:
     """Decisions 3, 4, 5 and 11."""
 
-    def test_sign_headers(self):
-        mapping = {
-            "Tolerance (+/-)": "tol", "Tol (+/-)": "tol", "Tol. +/-": "tol", "Tolerans (±)": "tol",
-            "Tolerans ±": "tol", "Tol +-": "tol", "Tol +/−": "tol", "+/-": "tol", "±": "tol",
-            "Tol +": "tol_plus", "Tolerans (+)": "tol_plus",
-            "Tol -": "tol_minus", "Tol −": "tol_minus",
-            "Tolerans": "tol", "Tolerance": "tol",
-            "Üst Tolerans": "tol_plus", "Alt Tolerans": "tol_minus",
-        }
-        for header, key in mapping.items():
-            assert study_loader._map_header(header) == key, header
+    # the sign headers of decision 3 are rows of TOLERANCE_HEADERS (one table for the rule)
 
     def test_unit_suffix_in_headers(self):
         mapping = {
@@ -1095,37 +1085,133 @@ class TestSizeLimitsAreEnforcedWhileReading:
 # ---------------------------------------------------------------------------
 # Review round 2
 # ---------------------------------------------------------------------------
+_HY, _NBH, _FIG, _EN, _EM, _MINUS, _SMALL, _FULL = (
+    "‐", "‑", "‒", "–", "—", "−", "﹣", "－"
+)
+
+# Decisions 3, 11, 24, 25 and 26: every tolerance header the review rounds tried, with the
+# field it must map to, plus the non-tolerance names that must not move. One table, one rule.
 TOLERANCE_HEADERS = [
-    # decision 13: a hyphen inside a word or a unit is not a sign; the alias keeps its own side
-    ("Üst-Tolerans", "tol_plus"), ("Üst-Tol", "tol_plus"), ("Tol-Plus", "tol_plus"),
-    ("Artı-Tolerans", "tol_plus"), ("Üst Tolerans (lbf-in)", "tol_plus"),
-    ("Alt-Tolerans", "tol_minus"), ("Eksi-Tolerans", "tol_minus"),
-    ("Tolerance (N-m)", "tol"), ("Tolerance (lbf-in)", "tol"),
-    # headers that worked in round 1 stay as they were
-    ("Tol +/-", "tol"), ("Tol. (±)", "tol"), ("Tolerans +/−", "tol"), ("Tol (+/-) [mm]", "tol"),
-    ("Tolerance (+/-)", "tol"), ("+/-", "tol"), ("±", "tol"),
-    ("+Tol", "tol_plus"), ("Tolerance (+)", "tol_plus"), ("Tol +", "tol_plus"),
-    ("-Tol", "tol_minus"), ("Tol-", "tol_minus"), ("Alt Tol (-)", "tol_minus"),
-    ("Tol −", "tol_minus"), ("Tolerans", "tol"), ("Üst Tolerans", "tol_plus"),
-    # round 3, decision 20: en dash, em dash, minus sign and hyphen are the same minus
-    ("Tol +/–", "tol"), ("Tol +/—", "tol"), ("Tol –", "tol_minus"),
-    ("Tol —", "tol_minus"), ("–Tol", "tol_minus"), ("Tol (–)", "tol_minus"),
-    ("Tol -", "tol_minus"),
-    # decision 21: a bracket holding anything but sign marks is a unit
-    ("Tolerance (N - m)", "tol"), ("Tolerance (10^-3 mm)", "tol"), ("Tolerance [N - m]", "tol"),
+    # no direction word, no sign: symmetric
+    ("Tol", "tol"), ("TOL", "tol"), ("Tol.", "tol"), ("T o l", "tol"), ("Tolerance", "tol"),
+    ("  Tolerance  ", "tol"), ("Tolerans", "tol"), ("TOLERANS", "tol"), ("Tol ()", "tol"),
+    ("Tol ∓", "tol"),
+    # no direction word, plus and minus: symmetric
+    ("Tol +/-", "tol"), ("Tol. +/-", "tol"), ("Tol +-", "tol"), ("Tol. (±)", "tol"),
+    ("Tolerans ±", "tol"), ("Tolerans (±)", "tol"), ("Tolerans +/−", "tol"), ("Tol +/−", "tol"),
+    ("Tol +/–", "tol"), ("Tol +/—", "tol"), ("Tol –/+", "tol"), ("+/– Tol", "tol"),
+    ("Tol (+/–)", "tol"), ("Tol (+/-)", "tol"), ("Tol (±)", "tol"), ("Tol [+/-]", "tol"),
+    ("Tol ( + / - )", "tol"), ("Tolerance (+/-)", "tol"), ("Tol (+/-) [mm]", "tol"),
+    ("Tol (+/- mm)", "tol"), ("Tol (± mm)", "tol"), ("Tol +/- (mm)", "tol"), ("Tol (mm) +/-", "tol"),
+    ("+/-", "tol"), ("±", "tol"), ("(+/-)", "tol"), ("[±]", "tol"), ("+ / -", "tol"),
+    # decision 25: every dash-like character is a minus
+    ("Tol +/" + _HY, "tol"), ("Tol +/" + _NBH, "tol"), ("Tol +/" + _FIG, "tol"),
+    ("Tol +/" + _SMALL, "tol"), ("Tol +/" + _FULL, "tol"), ("Tol (+/" + _HY + ")", "tol"),
+    # no direction word, a unit in brackets: the unit's dash is not a sign, so symmetric
+    ("Tolerance (mm)", "tol"), ("Tolerans (mm)", "tol"), ("Tolerance (N-m)", "tol"),
+    ("Tolerance (N - m)", "tol"), ("Tolerance [N - m]", "tol"), ("Tolerance [N-m]", "tol"),
+    ("Tolerance (lbf-in)", "tol"), ("Tolerance (kg-m)", "tol"), ("Tolerance (10^-3 mm)", "tol"),
+    ("Tolerance (x10-3)", "tol"), ("Tolerance (%)", "tol"),
+    # no direction word, plus only
+    ("+Tol", "tol_plus"), ("+ Tol", "tol_plus"), ("Tol+", "tol_plus"), ("Tol +", "tol_plus"),
+    ("Tol (+)", "tol_plus"), ("Tol(+)", "tol_plus"), ("Tol [+]", "tol_plus"), ("Tol ( + )", "tol_plus"),
+    ("Tolerance (+)", "tol_plus"), ("Tolerans (+)", "tol_plus"), ("Tolerance +", "tol_plus"),
+    ("Tol (+ve)", "tol_plus"), ("Tol (+mm)", "tol_plus"), ("Tol (+ mm)", "tol_plus"),
+    ("Tol (+, mm)", "tol_plus"), ("Tol [+ mm]", "tol_plus"), ("Tol (mm, +)", "tol_plus"),
+    ("Tol (+ only)", "tol_plus"), ("Tol (+0.1)", "tol_plus"), ("Tol + (mm)", "tol_plus"),
+    ("Tol (+) [mm]", "tol_plus"), ("Tol (mm) +", "tol_plus"),
+    # no direction word, minus only (any dash)
+    ("-Tol", "tol_minus"), ("- Tol", "tol_minus"), ("Tol-", "tol_minus"), ("Tol -", "tol_minus"),
+    ("Tol –", "tol_minus"), ("Tol —", "tol_minus"), ("Tol −", "tol_minus"), ("–Tol", "tol_minus"),
+    ("— Tol", "tol_minus"), ("Tol" + _EN, "tol_minus"), ("Tol " + _HY, "tol_minus"),
+    ("Tol " + _NBH, "tol_minus"), ("Tol " + _FULL, "tol_minus"), ("Tol " + _SMALL, "tol_minus"),
+    ("Tol (-)", "tol_minus"), ("Tol (–)", "tol_minus"), ("Tol (—)", "tol_minus"),
+    ("Tol (−)", "tol_minus"), ("Tol [-]", "tol_minus"), ("Tol ( - )", "tol_minus"),
+    ("Tolerance -", "tol_minus"), ("Tolerans –", "tol_minus"),
+    ("Tol (-ve)", "tol_minus"), ("Tol (-mm)", "tol_minus"), ("Tol (- mm)", "tol_minus"),
+    ("Tol (-, mm)", "tol_minus"), ("Tolerance (- mm)", "tol_minus"), ("Tolerance (mm/-)", "tol_minus"),
+    ("Tol (-0,05)", "tol_minus"), ("Tol (-) (N-m)", "tol_minus"), ("Tol - (mm)", "tol_minus"),
+    ("Tol (mm) -", "tol_minus"), ("Tol(mm)-", "tol_minus"), ("Tol-(mm)", "tol_minus"),
+    ("Tolerance - (mm)", "tol_minus"), ("Tolerance – (mm)", "tol_minus"),
+    ("Tolerance — [mm]", "tol_minus"), ("Tol – (mm)", "tol_minus"),
+    # direction word: upper side, signs agree or are absent
+    ("Üst Tolerans", "tol_plus"), ("ÜST TOLERANS", "tol_plus"), ("Ust Tolerans", "tol_plus"),
+    ("Üst Tol", "tol_plus"), ("Üst Tol.", "tol_plus"), ("Üst Tol (+)", "tol_plus"),
+    ("Üst-Tolerans", "tol_plus"), ("Üst-Tol", "tol_plus"), ("Ust-Tol", "tol_plus"),
+    ("Üst" + _EN + "Tolerans", "tol_plus"), ("Üst " + _EN + " Tolerans", "tol_plus"),
+    ("Tolerans" + _EN + "Üst", "tol_plus"),
+    ("Üst Tolerans (lbf-in)", "tol_plus"), ("Üst Tolerans (mm)", "tol_plus"),
     ("Üst Tolerans (N - m)", "tol_plus"),
-    ("Tol (-)", "tol_minus"), ("Tol (+)", "tol_plus"), ("Tol (+/-)", "tol"), ("Tol (±)", "tol"),
-    ("Tol [+/-]", "tol"),
-    # decision 24: English names for the sides
-    ("Upper Tol", "tol_plus"), ("Upper Tolerance", "tol_plus"), ("Lower Tol", "tol_minus"),
-    ("Lower Tolerance", "tol_minus"), ("Tol Upper", "tol_plus"), ("Tol Lower", "tol_minus"),
-    ("Upper-Tolerance", "tol_plus"),
+    ("Artı Tolerans", "tol_plus"), ("Artı-Tolerans", "tol_plus"), ("ARTI-TOLERANS", "tol_plus"),
+    ("Tol Plus", "tol_plus"), ("Tol-Plus", "tol_plus"), ("Tol_Plus", "tol_plus"),
+    ("Tol" + _EN + "Plus", "tol_plus"), ("Tol - Plus", "tol_plus"),
+    ("Upper Tol", "tol_plus"), ("UPPER TOL", "tol_plus"), ("Upper_Tol", "tol_plus"),
+    ("Upper-Tol", "tol_plus"), ("UpperTol", "tol_plus"), ("Upper Tol.", "tol_plus"),
+    ("Upper Tolerance", "tol_plus"), ("Upper-Tolerance", "tol_plus"), ("Uppertolerance", "tol_plus"),
+    ("Tol Upper", "tol_plus"), ("Tol. Upper", "tol_plus"), ("TOLUPPER", "tol_plus"),
+    ("Upper Tol (mm)", "tol_plus"), ("tol upper (mm)", "tol_plus"), ("Upper Tol +", "tol_plus"),
+    ("Upper Tolerance (+)", "tol_plus"),
+    ("Tolerance Upper", "tol_plus"), ("Tolerance (Upper)", "tol_plus"), ("Tol (Upper)", "tol_plus"),
+    ("Tol (üst)", "tol_plus"), ("Tol (plus)", "tol_plus"), ("Plus Tol", "tol_plus"),
+    ("Tolerance Plus", "tol_plus"),
+    # direction word: lower side, signs agree or are absent
+    ("Alt Tolerans", "tol_minus"), ("Alt Tol (-)", "tol_minus"), ("ALT TOL", "tol_minus"),
+    ("Alt Tol.", "tol_minus"), ("Alt-Tolerans", "tol_minus"), ("Alt" + _EM + "Tol", "tol_minus"),
+    ("Eksi Tolerans", "tol_minus"), ("Eksi-Tolerans", "tol_minus"), ("EKSİ-TOLERANS", "tol_minus"),
+    ("Tol Minus", "tol_minus"), ("TOL MINUS", "tol_minus"), ("Tol-Minus", "tol_minus"),
+    ("Lower Tol", "tol_minus"), ("LOWER TOL", "tol_minus"), ("Lower Tolerance", "tol_minus"),
+    ("Lower-Tolerance", "tol_minus"), ("lowertol", "tol_minus"), ("Tol Lower", "tol_minus"),
+    ("Tol. Lower", "tol_minus"), ("Lower Tol [mm]", "tol_minus"), ("Lower Tol -", "tol_minus"),
+    ("Lower Tol –", "tol_minus"), ("Lower Tolerance (-)", "tol_minus"),
+    ("Tolerance Lower", "tol_minus"), ("Tolerance (Lower)", "tol_minus"), ("Tol [Lower]", "tol_minus"),
+    ("Tol (alt)", "tol_minus"), ("Tol (minus)", "tol_minus"), ("Minus Tol", "tol_minus"),
+    ("Tolerance Minus", "tol_minus"), ("Alt Tolerans (N - m)", "tol_minus"),
+    # direction word against the signs: the word wins (a warning is written, see below)
+    ("Üst Tol (-)", "tol_plus"), ("Üst Tolerans (-)", "tol_plus"), ("Upper Tol (-)", "tol_plus"),
+    ("Üst Tol (+/-)", "tol_plus"), ("Üst Tolerans (+/-)", "tol_plus"), ("Upper Tol (+/-)", "tol_plus"),
+    ("Alt Tolerans (+)", "tol_minus"), ("Lower Tol (+)", "tol_minus"), ("Lower Tol ±", "tol_minus"),
+    # two directions: not recognised (a warning, never a guess)
+    ("Upper/Lower Tol", None), ("Tol Upper/Lower", None), ("Tolerance Plus/Minus", None),
+    ("Üst Tolerans (alt)", None),
+    # not tolerance columns: unchanged
+    ("LSL", "lsl"), ("LSL (mm)", "lsl"), ("LSL (-)", "lsl"), ("LSL –", "lsl"), ("ASL", "lsl"),
+    ("Alt Limit", "lsl"), ("Min", "lsl"), ("USL", "usl"), ("USL [mm]", "usl"), ("USL (+)", "usl"),
+    ("USL –", "usl"), ("USL (Upper Tol)", "usl"), ("Üst Limit", "usl"), ("Max", "usl"),
+    ("Nominal", "nominal"), ("Nominal (+/-)", "nominal"), ("Nominal –", "nominal"),
+    ("Hedef (-)", "nominal"), ("Target", "nominal"), ("Unit (+/-)", "unit"), ("Birim", "unit"),
+    ("n", "subgroup_size"), ("N", "subgroup_size"), ("n (-)", "subgroup_size"),
+    ("n (adet)", "subgroup_size"), ("Alt Grup", "subgroup_size"),
+    ("Altgrup Büyüklüğü", "subgroup_size"), ("Sub-group Size", "subgroup_size"),
+    ("Chart", "chart"), ("Chart (-)", "chart"), ("Characteristic", "characteristic"),
+    ("Karakteristik (adı)", "characteristic"),
+    ("Upper Limit", None), ("Lower Limit", None), ("Upper Spec", None), ("Lower Spec", None),
+    ("Upper Spec Limit", None), ("Upper Tolerance Limit", None), ("Lower Tolerance Limit", None),
+    ("Upper Tol Limit", None), ("Lower Control Limit", None), ("Upper Control Limit", None),
+    ("UCL", None), ("LCL", None), ("UTL", None), ("LTL", None), ("Tolerance Class", None),
+    ("Tol Class", None), ("Tolerance Zone", None), ("Tolerance Band", None), ("Tolerance Grade", None),
+    ("Tol Max", None), ("Tol Min", None), ("Max Tol", None), ("Upper", None), ("Lower", None),
+    ("Upper Tolerances", None), ("Üst Tolerans Limiti", None), ("Tolerans Sınıfı", None),
+    ("(mm)", None), ("(N-m)", None), ("( )", None), ("+", None), ("-", None), ("(+)", None),
+    ("", None), ("1", None), ("-1", None),
 ]
+
+#: Tolerance rows above with no direction word: a unit bracket must not change them.
+_UNIT_SUFFIXES = (" (mm)", " [N-m]", " (lbf-in)", " (10^-3 mm)", " [N - m]")
 
 
 @pytest.mark.parametrize("header,key", TOLERANCE_HEADERS)
 def test_tolerance_header_mapping(header, key):
     assert study_loader._map_header(header) == key
+
+
+@pytest.mark.parametrize("suffix", _UNIT_SUFFIXES)
+def test_tolerance_header_mapping_ignores_a_unit_bracket(suffix):
+    """Property check: appending a unit leaves every tolerance row of the table where it was."""
+    rows = [(h, k) for h, k in TOLERANCE_HEADERS if k in ("tol", "tol_plus", "tol_minus")]
+    assert len(rows) > 150
+    moved = [(h, k, study_loader._map_header(h + suffix)) for h, k in rows
+             if study_loader._map_header(h + suffix) != k]
+    assert moved == []
 
 
 class TestHyphenInToleranceHeaders:
@@ -1447,3 +1533,80 @@ class TestCommaSpecificationMessage:
             assert "';'" in spec_row.error
         assert "cannot be told" in a.error                     # it says it is not known which one
         assert "whole number" not in c.error                   # the subgroup cell gets the same message
+
+
+# ---------------------------------------------------------------------------
+# Review round 4
+# ---------------------------------------------------------------------------
+class TestToleranceHeaderRuleEndToEnd:
+    """Decisions 25 and 26 through load_study (nominal 10, tolerance 0,2)."""
+
+    DATA = _csv("D\n" + "".join(f"{v}\n".replace(".", ",") for v in _wave(40, 10.0, 0.01)))
+
+    def _study(self, headers: str, values: str):
+        study = load_study(
+            self.DATA, "d.csv",
+            specs_data=_csv(f"characteristic;nominal;{headers};n\nD;10;{values};1\n"),
+            specs_filename="s.csv",
+        )
+        assert study.ok, study.error
+        return study
+
+    def test_one_sided_and_symmetric_headers(self):
+        cases = [
+            ("Tol (-ve)", "0,2", (9.8, None)),
+            ("Tol (+ve)", "0,2", (None, 10.2)),
+            ("Tolerance (N - m)", "0,2", (9.8, 10.2)),
+            ("Tol (- mm)", "0,2", (9.8, None)),
+            ("Tol (+, mm)", "0,2", (None, 10.2)),
+            ("Tol (alt)", "0,2", (9.8, None)),
+            ("Tolerance (Upper)", "0,2", (None, 10.2)),
+            ("Üst-Tolerans;Alt Tolerans", "0,08;0,2", (9.8, 10.08)),
+            ("Tol (+, mm);Tol (-, mm)", "0,1;0,2", (9.8, 10.1)),
+            ("Tolerance Upper;Tolerance Lower", "0,08;0,2", (9.8, 10.08)),
+        ]
+        for headers, values, limits in cases:
+            study = self._study(headers, values)
+            spec = study.specs[0]
+            assert spec.error is None, (headers, spec.error)
+            assert (spec.lsl, spec.usl) == pytest.approx(limits), headers
+            assert study.warnings == (), (headers, study.warnings)
+
+    def test_direction_word_against_the_sign_wins_with_a_warning(self):
+        study = self._study("Üst Tol (-)", "0,2")
+        assert (study.specs[0].lsl, study.specs[0].usl) == pytest.approx((None, 10.2))
+        (warning,) = study.warnings
+        assert "Column 'Üst Tol (-)'" in warning and "tol_plus" in warning and "minus" in warning
+        study = self._study("Lower Tol (+)", "0,2")
+        assert (study.specs[0].lsl, study.specs[0].usl) == pytest.approx((9.8, None))
+        (warning,) = study.warnings
+        assert "Column 'Lower Tol (+)'" in warning and "tol_minus" in warning and "plus" in warning
+
+    def test_agreeing_or_absent_signs_give_no_warning(self):
+        for header in ("Üst Tol (+)", "Alt Tol (-)", "Upper Tol", "Tol (alt)", "Lower Tol –"):
+            assert self._study(header, "0,2").warnings == (), header
+
+    def test_classify_reports_the_conflict(self):
+        assert study_loader._classify_header("Üst Tol (-)") == ("tol_plus", True)
+        assert study_loader._classify_header("Üst Tol (+/-)") == ("tol_plus", True)
+        assert study_loader._classify_header("Üst Tol (+)") == ("tol_plus", False)
+        assert study_loader._classify_header("Tol (-)") == ("tol_minus", False)
+        assert study_loader._classify_header("LSL (-)") == ("lsl", False)
+
+
+class TestScaleWarningSignWithoutProduct:
+    """Decision 27: the sign comparison does not multiply (no underflow)."""
+
+    def test_tiny_same_sign_values_are_compared_by_sign(self):
+        assert study_loader._beyond(1e-300, 1e-200, upper=False) is True
+        assert study_loader._beyond(-1e-300, -1e-200, upper=True) is True
+        assert study_loader._beyond(-1e-300, 1e-200, upper=False) is False
+        assert study_loader._beyond(0.0, -5.0, upper=True) is False
+        assert study_loader._beyond(0.0, 5.0, upper=False) is False
+
+    def test_end_to_end(self):
+        data = _csv("D\n1e-300\n1e-300\n1e-300\n")
+        study = load_study(data, "d.csv", specs_data=_csv("characteristic;lsl;usl\nD;1e-200;1\n"),
+                           specs_filename="s.csv")
+        assert study.ok, study.error
+        assert len([w for w in study.warnings if "median" in w]) == 1
