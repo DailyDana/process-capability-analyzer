@@ -63,9 +63,9 @@ _UNSIGNED = r"(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
 #: A number written with a decimal comma ("12,5"); thousands separators do not match.
 _DECIMAL_COMMA = re.compile(r"^\s*[+\-−]?\d+,\d+\s*$")
 #: ... with exactly three digits after the comma: could be a thousands separator.
-_COMMA_THREE = re.compile(r"^\s*[+\-−]?\d{1,3},\d{3}\s*$")
+_COMMA_THREE = re.compile(r"^\s*[+\-−]?[1-9]\d{0,2},\d{3}\s*$")
 #: ... a decimal point followed by exactly three digits (in a ';' or tab file).
-_DOT_THREE = re.compile(r"^\s*[+\-−]?\d{1,3}\.\d{3}\s*$")
+_DOT_THREE = re.compile(r"^\s*[+\-−]?[1-9]\d{0,2}\.\d{3}\s*$")
 _UNSIGNED_NUMBER = re.compile(_UNSIGNED)
 _DIGITS_ONLY = re.compile(r"^[+\-−]?\d+$")
 _QUOTED = re.compile(r'"[^"]*"')
@@ -609,8 +609,12 @@ _HEADER_ALIASES = {
     "chart": ("chart", "kart", "grafik"),
     "tol_plus": (
         "usttolerans", "üsttolerans", "usttol", "üsttol", "artitolerans", "tolplus",
+        "uppertol", "uppertolerance", "tolupper",
     ),
-    "tol_minus": ("alttolerans", "alttol", "eksitolerans", "tolminus"),
+    "tol_minus": (
+        "alttolerans", "alttol", "eksitolerans", "tolminus",
+        "lowertol", "lowertolerance", "tollower",
+    ),
     "tol": ("tolerans", "tolerance", "tol"),
 }
 _HEADER_MAP = {_fold(alias): key for key, aliases in _HEADER_ALIASES.items() for alias in aliases}
@@ -625,17 +629,29 @@ _CHART_ALIASES = {
 }
 
 
+#: Minus-like characters in a header: hyphen, minus sign, en dash, em dash.
+_HEADER_MINUS = "-−–—"
+_BRACKET_GROUP = re.compile(r"[(\[]([^()\[\]]*)[)\]]")
+_SIGN_ONLY = set("+/ ±" + _HEADER_MINUS)
+
+
 def _sign_marks(text: str) -> tuple[bool, bool]:
     """Plus and minus markers in a header: ``(plus, minus)``.
 
-    ``±`` is both. A ``+``, ``-`` or U+2212 counts unless it sits between a letter
-    or digit on each side: that is a hyphen inside a word or a unit
-    (``Üst-Tolerans``, ``(N-m)``), not a sign. ``+/-``, ``Tol -``, ``-Tol``, ``Tol-``
-    and ``(+)`` are signs.
+    ``±`` is both. Hyphen, minus sign, en dash and em dash are the same minus.
+    A bracketed part is read as signs only when it holds nothing but sign marks
+    (``(+)``, ``(-)``, ``(+/-)``, ``(±)``); with anything else in it, it is a unit
+    (``(N - m)``, ``(10^-3 mm)``) and its signs are ignored. A sign between a
+    letter or digit on each side is a hyphen inside a word
+    (``Üst-Tolerans``), not a sign; ``+/-``, ``Tol -``, ``-Tol`` and ``Tol-`` are.
     """
+    text = _BRACKET_GROUP.sub(
+        lambda m: m.group(0) if m.group(1).strip() and set(m.group(1)) <= _SIGN_ONLY else " ",
+        text,
+    )
     plus = minus = "±" in text
     for index, char in enumerate(text):
-        if char not in _SIGNS:
+        if char != "+" and char not in _HEADER_MINUS:
             continue
         before = text[index - 1] if index else ""
         after = text[index + 1] if index + 1 < len(text) else ""
@@ -713,6 +729,14 @@ def _shown(value: Optional[float]) -> str:
     return "none" if value is None else f"{value:g}"
 
 
+def _comma_in_spec_message(key: str, text: str) -> str:
+    return (
+        f"{key} '{text}' was not read: it contains a comma, and in a comma-separated file it "
+        "cannot be told whether that is a decimal mark or a thousands separator. Write the "
+        "number with a decimal point, or use ';' as the separator."
+    )
+
+
 def parse_specs(
     frame: pd.DataFrame,
 ) -> tuple[tuple[CharacteristicSpec, ...], list[str], list[str]]:
@@ -786,11 +810,7 @@ def parse_specs(
             value, bad = _number(cell(row, key), decimal_comma)
             if bad is not None:
                 if not decimal_comma and _DECIMAL_COMMA.match(bad):
-                    problems.append(
-                        f"{key} '{bad}' is not read as a number in a comma-separated file "
-                        "(the comma may be a thousands separator): write it with a decimal "
-                        "point, or use ';' as the separator."
-                    )
+                    problems.append(_comma_in_spec_message(key, bad))
                 else:
                     problems.append(f"{key} '{bad}' is not a number.")
             return value
@@ -855,7 +875,10 @@ def parse_specs(
 
         size_value, bad = _whole_number(cell(row, "subgroup_size"), decimal_comma)
         if bad is not None:
-            problems.append(f"subgroup_size '{bad}' must be a whole number of at least 1.")
+            if not decimal_comma and _DECIMAL_COMMA.match(bad):
+                problems.append(_comma_in_spec_message("subgroup_size", bad))
+            else:
+                problems.append(f"subgroup_size '{bad}' must be a whole number of at least 1.")
 
         chart: Optional[ChartKind] = None
         chart_cell = cell(row, "chart")
@@ -1054,6 +1077,19 @@ def _far_apart(a: float, b: float) -> bool:
     return big / small > _SCALE_FACTOR
 
 
+def _beyond(median: float, limit: Optional[float], *, upper: bool) -> bool:
+    """Whether the median breaks the limit by far more than the scale factor.
+
+    Only when median and limit have the same sign: a median of the other sign
+    is simply outside the limit (a negative clearance against a positive LSL),
+    not a different scale.
+    """
+    if limit is None or limit == 0 or median * limit <= 0:
+        return False
+    broken = median > limit if upper else median < limit
+    return broken and _far_apart(median, limit)
+
+
 def _scale_warnings(frame: pd.DataFrame, specs: tuple[CharacteristicSpec, ...]) -> list[str]:
     """Warn when a column's median lies absurdly far outside its characteristic's limits.
 
@@ -1080,8 +1116,8 @@ def _scale_warnings(frame: pd.DataFrame, specs: tuple[CharacteristicSpec, ...]) 
         if median is None or median == 0:
             continue
         lsl, usl = spec.lsl, spec.usl
-        above = usl is not None and usl != 0 and median > usl and _far_apart(median, usl)
-        below = lsl is not None and lsl != 0 and median < lsl and _far_apart(median, lsl)
+        above = _beyond(median, usl, upper=True)
+        below = _beyond(median, lsl, upper=False)
         if above or below:
             out.append(
                 f"Column '{name}': the median of the measurements ({median:g}) is more than "

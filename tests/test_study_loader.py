@@ -1107,6 +1107,19 @@ TOLERANCE_HEADERS = [
     ("+Tol", "tol_plus"), ("Tolerance (+)", "tol_plus"), ("Tol +", "tol_plus"),
     ("-Tol", "tol_minus"), ("Tol-", "tol_minus"), ("Alt Tol (-)", "tol_minus"),
     ("Tol −", "tol_minus"), ("Tolerans", "tol"), ("Üst Tolerans", "tol_plus"),
+    # round 3, decision 20: en dash, em dash, minus sign and hyphen are the same minus
+    ("Tol +/–", "tol"), ("Tol +/—", "tol"), ("Tol –", "tol_minus"),
+    ("Tol —", "tol_minus"), ("–Tol", "tol_minus"), ("Tol (–)", "tol_minus"),
+    ("Tol -", "tol_minus"),
+    # decision 21: a bracket holding anything but sign marks is a unit
+    ("Tolerance (N - m)", "tol"), ("Tolerance (10^-3 mm)", "tol"), ("Tolerance [N - m]", "tol"),
+    ("Üst Tolerans (N - m)", "tol_plus"),
+    ("Tol (-)", "tol_minus"), ("Tol (+)", "tol_plus"), ("Tol (+/-)", "tol"), ("Tol (±)", "tol"),
+    ("Tol [+/-]", "tol"),
+    # decision 24: English names for the sides
+    ("Upper Tol", "tol_plus"), ("Upper Tolerance", "tol_plus"), ("Lower Tol", "tol_minus"),
+    ("Lower Tolerance", "tol_minus"), ("Tol Upper", "tol_plus"), ("Tol Lower", "tol_minus"),
+    ("Upper-Tolerance", "tol_plus"),
 ]
 
 
@@ -1345,3 +1358,92 @@ class TestScaleWarning:
         data = "D\nabc\n\n9,9\n10,0\n10,1\n"
         study = self._load(data, "characteristic;lsl;usl\nD;9,5;10,5\n")
         assert self._scale(study) == []
+
+
+# ---------------------------------------------------------------------------
+# Review round 3
+# ---------------------------------------------------------------------------
+class TestOrdinaryThreeDecimalsStayQuiet:
+    """Decision 19: only a leading group of 1-9 can be a thousands group."""
+
+    SPEC = "characteristic;lsl;usl\nD;-1;1\n"
+
+    def _warnings(self, data: bytes, name: str = "d.csv"):
+        study = load_study(data, name, specs_data=_csv(self.SPEC), specs_filename="s.csv")
+        assert study.ok, study.error
+        return study
+
+    def test_single_column_csv_with_point_decimals(self):
+        text = "D\n0.012\n0.000\n-0.004\n0.008\n-0.011\n0.003\n0.000\n0.006\n"
+        study = self._warnings(_csv(text))
+        assert study.warnings == ()
+        assert study.frame["D"].tolist()[:3] == [0.012, 0.0, -0.004]
+
+    def test_semicolon_csv_with_comma_and_point_decimals(self):
+        for text in ("D;U\n0,125;1\n0,000;2\n-0,004;3\n", "D;U\n0.125;1\n0.000;2\n-0.004;3\n"):
+            assert self._warnings(_csv(text)).warnings == (), text
+        text = "D\n0,125\n0,000\n-0,004\n0,250\n"           # single column with decimal commas
+        assert self._warnings(_csv(text)).warnings == ()
+
+    def test_excel_text_cells(self):
+        book = _xlsx({"Data": [["D"], ["0,125"], ["0,000"], ["0.012"], ["-0,004"]],
+                      "Specs": [["characteristic", "lsl", "usl"], ["D", -1, 1]]})
+        assert load_study(book, "d.xlsx").warnings == ()
+
+    def test_real_contradictions_still_warn(self):
+        single = self._warnings(_csv("D\n998\n1.002\n999\n1.005\n"))
+        assert any("Column 'D'" in w and "point" in w for w in single.warnings)
+        semicolon = self._warnings(_csv("D;U\n998;1\n1,002;2\n999;3\n1,005;4\n"))
+        assert any("Column 'D'" in w and "comma" in w for w in semicolon.warnings)
+        zero_in_column = self._warnings(_csv("D\n0.000\n998\n1.002\n999\n"))
+        assert any("Column 'D'" in w and "point" in w for w in zero_in_column.warnings)
+
+
+class TestEnglishToleranceSides:
+    def test_upper_and_lower_tolerance_end_to_end(self):
+        data = _csv("D\n" + "".join(f"{v}\n" for v in _wave(40, 10.0, 0.01)))
+        for upper, lower in (("Upper Tolerance", "Lower Tolerance"), ("Upper Tol", "Lower Tol"),
+                             ("Tol Upper", "Tol Lower")):
+            study = load_study(
+                data, "d.csv",
+                specs_data=_csv(f"characteristic;nominal;{upper};{lower};n\nD;10;0,08;0,2;1\n"),
+                specs_filename="s.csv",
+            )
+            assert study.ok and study.warnings == (), (upper, study.warnings)
+            assert (study.specs[0].lsl, study.specs[0].usl) == pytest.approx((9.8, 10.08)), upper
+
+
+class TestScaleWarningSigns:
+    """Decision 22: a limit of the other sign gives no scale diagnosis."""
+
+    @staticmethod
+    def _scale(data: str, spec: str):
+        study = load_study(_csv(data), "d.csv", specs_data=_csv(spec), specs_filename="s.csv")
+        assert study.ok, study.error
+        return [w for w in study.warnings if "median" in w]
+
+    def test_limit_and_median_of_different_sign_stay_silent(self):
+        data = "D\n" + "".join(f"-0.{150 + i}\n" for i in range(5))
+        assert self._scale(data, "characteristic;lsl;usl\nD;0,001;0,5\n") == []
+        data = "D\n" + "".join(f"0.{200 + i}\n" for i in range(5))
+        assert self._scale(data, "characteristic;lsl;usl\nD;-0,02;-0,001\n") == []
+
+    def test_same_sign_far_values_still_warn(self):
+        data = "D\n" + "".join(f"-{5000 + i}\n" for i in range(5))
+        assert len(self._scale(data, "characteristic;lsl;usl\nD;-10;-5\n")) == 1
+
+
+class TestCommaSpecificationMessage:
+    """Decision 23: the message does not guess why."""
+
+    def test_message_names_the_comma_and_the_remedy_for_every_such_cell(self):
+        data = _csv("T\n1\n2\n")
+        spec = _csv('characteristic,lsl,usl,nominal,n\nA,"9,5",10,,\nB,9,10,"9,8",\nC,9,10,,"5,0"\n')
+        study = load_study(data, "t.csv", specs_data=spec, specs_filename="s.csv")
+        a, b, c = study.specs
+        for spec_row, cell in ((a, "9,5"), (b, "9,8"), (c, "5,0")):
+            assert spec_row.error and f"'{cell}'" in spec_row.error, spec_row.error
+            assert "comma" in spec_row.error and "decimal point" in spec_row.error
+            assert "';'" in spec_row.error
+        assert "cannot be told" in a.error                     # it says it is not known which one
+        assert "whole number" not in c.error                   # the subgroup cell gets the same message
