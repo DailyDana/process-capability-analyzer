@@ -30,8 +30,6 @@ from app.reporting.fonts import (
     register_fonts,
 )
 from app.reporting.pdf_report import (
-    CELL_TEXT_LIMIT,
-    PARAGRAPH_TEXT_LIMIT,
     build_pdf_bytes,
     cell_text,
     characteristic_story,
@@ -136,6 +134,44 @@ class TestRegisterFonts:
         with pytest.raises(RuntimeError, match="DejaVu Sans"):
             register_fonts()
 
+    def test_damaged_font_names_the_file(self, monkeypatch, tmp_path):
+        for name in ("DejaVuSans.ttf", "DejaVuSans-Bold.ttf", "DejaVuSans-Oblique.ttf",
+                     "DejaVuSans-BoldOblique.ttf"):
+            (tmp_path / name).write_bytes(b"not a font")
+        monkeypatch.setattr(fonts, "_registered", False)
+        monkeypatch.setattr(fonts, "font_directory", lambda: str(tmp_path))
+        with pytest.raises(RuntimeError, match=r"DejaVuSans\.ttf could not be read"):
+            register_fonts()
+
+    def test_fit_width_registers_the_fonts_itself(self, monkeypatch):
+        monkeypatch.setattr(fonts, "_registered", False)
+        assert fit_width("short", 200) == "short"
+        assert fonts._registered
+
+    def test_concurrent_registration(self, monkeypatch):
+        import threading
+
+        monkeypatch.setattr(fonts, "_registered", False)
+        import reportlab.pdfbase.ttfonts as ttfonts
+
+        calls = []
+        real = ttfonts.TTFont
+        monkeypatch.setattr(ttfonts, "TTFont", lambda *a, **k: (calls.append(1), real(*a, **k))[1])
+        errors = []
+
+        def run():
+            try:
+                register_fonts()
+            except Exception as exc:  # pragma: no cover - reported below
+                errors.append(exc)
+
+        threads = [threading.Thread(target=run) for _ in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert not errors and len(calls) == 4   # four faces, loaded once
+
     def test_font_directory_is_matplotlibs(self):
         import matplotlib
 
@@ -158,14 +194,17 @@ class TestUnicodeText:
         for page in reader.pages:
             assert _page_fonts(page) <= DEJAVU, _page_fonts(page)
 
-    def test_bold_markup_uses_the_bold_face(self):
+    def test_inline_markup_picks_the_family_faces(self):
+        # <i> inside a regular-face paragraph ("Question answered: <i>...</i>") only
+        # reaches DejaVuSans-Oblique through the registered family (B8); no style
+        # names the oblique face directly.
         reader = PdfReader(io.BytesIO(_pdf("Bore")))
         for page in reader.pages:
-            if "Executive summary" in page.extract_text():
-                assert FONT_BOLD in _page_fonts(page)
+            if "Question answered" in page.extract_text():
+                assert FONT_OBLIQUE in _page_fonts(page)
                 break
         else:
-            pytest.fail("no page with the executive summary")
+            pytest.fail("no page with the capability section")
 
     def test_story_styles_name_dejavu_for_every_paragraph_and_cell(self):
         bundle, outcome = _bundle(UNICODE_TEXT)
@@ -213,6 +252,18 @@ class TestSafeText:
         assert clean_text("x\ud800y") == "x�y"
         assert clean_text(None) == ""
 
+    def test_format_characters_and_missing_glyphs_become_visible(self):
+        assert clean_text("a\ufeffb") == "a[U+FEFF]b"           # BOM
+        assert clean_text("a\u200bb\u2060c") == "a[U+200B]b[U+2060]c"
+        assert clean_text("soft\u00adhyphen") == "soft[U+00AD]hyphen"
+        assert clean_text("\u76f4\u5f84 \U0001f527") == "[U+76F4][U+5F84] [U+1F527]"
+        for s in ("ığşİçöüĞŞ", "σ ≥ − ≤ × ² ⁶ Φ", "X̄–R — é ß Ø µ", "↵ ⇥ …"):
+            assert clean_text(s) == s
+
+    def test_bom_does_not_hide_text_from_extraction(self):
+        text = _text(_pdf("ab\ufeffcd"))
+        assert "ab[U+FEFF]cd" in text
+
     def test_clip_marks_the_cut(self):
         assert clip_text("abc", 3) == "abc"
         clipped = clip_text("a" * 10, 4)
@@ -234,11 +285,25 @@ class TestSafeText:
         text = _text(_pdf(name, part_id=name))
         assert _squash(name) in _squash(text)
 
-    def test_chart_label_with_dollar_signs_does_not_break_matplotlib(self):
-        unit = r"$\frac{"  # unbalanced mathtext
-        data = _pdf("Bore", unit=unit)
+    @pytest.mark.parametrize("unit", [r"$\frac{$", "$a$", r"$x$ $\frac{ $$"])
+    def test_dollar_signs_in_the_unit_are_not_mathtext(self, unit):
+        # Two "$" switch matplotlib into mathtext: "$\frac{$" would fail to parse
+        # and "$a$" would draw an italic a. The label handed to matplotlib has
+        # every "$" escaped.
+        labels = []
+        real = pdf_report.chart_render.render_chart
+
+        def spy(model, *a, **k):
+            labels.extend([model.title, model.x_label, model.y_label])
+            return real(model, *a, **k)
+
+        with mock.patch.object(pdf_report.chart_render, "render_chart", spy):
+            data = _pdf(f"Bore {unit}", unit=unit)
         assert data[:5] == b"%PDF-"
-        assert _squash(unit) in _squash(_text(data))
+        assert any(r"\$" in label for label in labels)
+        assert all(re.search(r"(?<!\\)\$", label) is None for label in labels)
+        text = _squash(_text(data))
+        assert _squash(f"Bore {unit}") in text and _squash(f"Mean {unit}") in text
 
 
 class TestCharacteristicStory:
@@ -258,4 +323,110 @@ class TestCharacteristicStory:
         text = _text(data)
         assert "truncated" in text
         assert len(PdfReader(io.BytesIO(data)).pages) < 40
-        assert CELL_TEXT_LIMIT < PARAGRAPH_TEXT_LIMIT
+
+    def test_single_report_lists_every_exclusion_note(self):
+        raw = list(np.round(np.random.RandomState(3).normal(10.0, 0.3, 400), 4))
+        for i in range(0, 400, 3):
+            raw[i] = f"bad{i}"
+        request, cleaning, outcome = _analysis("mm", raw=raw)
+        bundle = bundle_from_outcome(
+            outcome, meta=ExportMeta(characteristic="Bore", unit="mm"), values=request.values,
+            cleaning=cleaning, chart_kind=request.chart_kind, rule_set=RuleSet.NELSON)
+        n_notes = len(bundle.methodology.exclusion_notes)
+        assert n_notes > 100
+        register_fonts()
+        story = characteristic_story(bundle)
+        bullets = [f for f in story if isinstance(f, Paragraph) and f.getPlainText().startswith("• Row ")]
+        assert len(bullets) == n_notes
+        capped = characteristic_story(bundle, max_exclusion_notes=10)
+        texts = [f.getPlainText() for f in capped if isinstance(f, Paragraph)]
+        assert sum(t.startswith("• Row ") for t in texts) == 10
+        assert f"… and {n_notes - 10:,} more excluded observation notes not listed" in " ".join(texts)
+
+
+# ---------------------------------------------------------------------------
+# "Affected obs." lists of the violations table
+# ---------------------------------------------------------------------------
+#: sha256 of the story text (``story_text`` form, "Report generated" masked) of the
+#: 600-reading shift report built with the code at b2ebf8d (before Task 4), by
+#: D:/Belgeler/DFMLens-SPC-Gece/spc/sdd/tmp/t4f_oldstory.py. Its longest list
+#: has 166 indices (828 characters).
+STORY_600_B2EBF8D = "43ac86ee66ade611001c35ddc3d9711717acf7ccec0bb94ecf76e627b871c9e1"
+_CUT = re.compile(r"^(\d+(?:, \d+)*) … \(\+([\d,]+) more\)$")
+
+
+def _shift_bundle(n: int, *, sd: float = 0.2, shift: float = 0.8, seed: int = 5):
+    rng = np.random.RandomState(seed)
+    half = n // 2
+    raw = list(np.round(np.r_[rng.normal(10, sd, half), rng.normal(10 + shift, sd, n - half)], 4))
+    cleaning = clean_column(raw)
+    spec, _, _ = make_spec(usl=11.5, lsl=8.5, nominal=10.0, unit="mm")
+    request = AnalysisRequest(values=tuple(cleaning.values), original_indices=tuple(cleaning.used_indices),
+                              chart_kind=ChartKind.IMR, subgroup_size=1, spec=spec, unit="mm")
+    outcome = run_analysis(request)
+    bundle = bundle_from_outcome(outcome, meta=ExportMeta(characteristic="Bore", unit="mm", timestamp="t"),
+                                 values=request.values, cleaning=cleaning, chart_kind=request.chart_kind,
+                                 rule_set=RuleSet.NELSON)
+    return bundle, outcome
+
+
+def _story_lines(bundle, outcome) -> list[str]:
+    from tests.golden_scenarios import _flowable_lines
+
+    lines = _flowable_lines(_story(bundle, outcome.chart_models))
+    return [("Report generated | <timestamp>" if ln.startswith("Report generated | ") else ln)
+            for ln in lines]
+
+
+def _obs_cells(bundle, outcome) -> list[tuple[tuple[int, ...], str]]:
+    """(indices, printed text) of every "Affected obs." cell."""
+    story = _story(bundle, outcome.chart_models)
+    table = next(f for f in story if isinstance(f, Table) and f._cellvalues[0][0] == "Rule ID")
+
+    def plain(cell):
+        while isinstance(cell, (list, tuple)):   # cells are wrapped in lists after a build
+            cell = cell[0]
+        return cell.getPlainText()
+
+    cells = [plain(row[4]) for row in table._cellvalues[1:]]
+    return list(zip((tuple(v.indices) for v in bundle.violations), cells))
+
+
+class TestAffectedObservations:
+    def test_600_readings_print_as_before_task_4(self):
+        import hashlib
+        import json
+
+        bundle, outcome = _shift_bundle(600)
+        lines = _story_lines(bundle, outcome)
+        assert "truncated" not in " ".join(lines) and " more)" not in " ".join(lines)
+        digest = hashlib.sha256(json.dumps(lines, ensure_ascii=False).encode("utf-8")).hexdigest()
+        assert digest == STORY_600_B2EBF8D
+
+    @pytest.mark.parametrize("n", [2_000, 20_000])
+    def test_long_lists_are_cut_between_indices(self, n):
+        # sd 0.05 and a large shift: one run of n/2 points above the centre line.
+        bundle, outcome = _shift_bundle(n, sd=0.05, shift=1.0)
+        cells = _obs_cells(bundle, outcome)                   # builds the PDF: no LayoutError
+        n_cut = 0
+        for indices, text in cells:
+            m = _CUT.match(text)
+            if m is None:
+                assert text == ", ".join(str(i) for i in indices)
+                continue
+            n_cut += 1
+            shown = [int(x) for x in m.group(1).split(", ")]
+            assert shown == list(indices[: len(shown)])       # whole indices, from the start
+            assert int(m.group(2).replace(",", "")) == len(indices) - len(shown)
+            assert len(shown) >= 50
+        assert n_cut >= 1
+        if n == 20_000:
+            assert max(len(ix) for ix, _ in cells) >= 9_000
+
+    def test_cut_list_fits_the_cell_height(self):
+        register_fonts()
+        cell = pdf_report._index_cell(list(range(10_000, 30_000)), pdf_report._INDEX_COLUMN_WIDTH - 10)
+        width = pdf_report._INDEX_COLUMN_WIDTH - 10
+        assert cell.wrap(width, 1e9)[1] <= pdf_report.MAX_CELL_HEIGHT
+        m = _CUT.match(cell.getPlainText())
+        assert m and int(m.group(2).replace(",", "")) == 20_000 - len(m.group(1).split(", "))

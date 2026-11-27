@@ -13,6 +13,7 @@ need it.
 from __future__ import annotations
 
 import os
+import threading
 
 __all__ = [
     "FONT_REGULAR",
@@ -40,6 +41,7 @@ _FILES = {
 }
 
 _registered = False
+_lock = threading.Lock()
 
 
 def font_directory() -> str:
@@ -52,34 +54,38 @@ def font_directory() -> str:
 def register_fonts() -> None:
     """Register the four DejaVu Sans faces and their family with ReportLab.
 
-    Idempotent: later calls do nothing. Raises ``RuntimeError`` with a plain
+    Idempotent and thread-safe: later calls do nothing. Raises ``RuntimeError`` with a plain
     message when a font file is missing or cannot be read.
     """
     global _registered
     if _registered:
         return
-    from reportlab.pdfbase import pdfmetrics
-    from reportlab.pdfbase.ttfonts import TTFont
+    with _lock:  # one thread registers; the others wait and then return
+        if _registered:
+            return
+        from reportlab.pdfbase import pdfmetrics
+        from reportlab.pdfbase.ttfonts import TTFont
 
-    directory = font_directory()
-    missing = [f for f in _FILES.values() if not os.path.isfile(os.path.join(directory, f))]
-    if missing:
-        raise RuntimeError(
-            "The PDF report needs the DejaVu Sans font that comes with matplotlib, but "
-            f"{', '.join(missing)} was not found in {directory}. Reinstall matplotlib."
-        )
-    try:
+        directory = font_directory()
+        missing = [f for f in _FILES.values() if not os.path.isfile(os.path.join(directory, f))]
+        if missing:
+            raise RuntimeError(
+                "The PDF report needs the DejaVu Sans font that comes with matplotlib, but "
+                f"{', '.join(missing)} was not found in {directory}. Reinstall matplotlib."
+            )
         for name, filename in _FILES.items():
-            pdfmetrics.registerFont(TTFont(name, os.path.join(directory, filename)))
-    except Exception as exc:  # a damaged file: say which font, not a parser traceback
-        raise RuntimeError(
-            f"The DejaVu Sans font in {directory} could not be read ({exc}). Reinstall matplotlib."
-        ) from exc
-    pdfmetrics.registerFontFamily(
-        FONT_FAMILY,
-        normal=FONT_REGULAR,
-        bold=FONT_BOLD,
-        italic=FONT_OBLIQUE,
-        boldItalic=FONT_BOLD_OBLIQUE,
-    )
-    _registered = True
+            path = os.path.join(directory, filename)
+            try:
+                pdfmetrics.registerFont(TTFont(name, path))
+            except Exception as exc:  # a damaged file: say which one, not a parser traceback
+                raise RuntimeError(
+                    f"The font file {path} could not be read ({exc}). Reinstall matplotlib."
+                ) from exc
+        pdfmetrics.registerFontFamily(
+            FONT_FAMILY,
+            normal=FONT_REGULAR,
+            bold=FONT_BOLD,
+            italic=FONT_OBLIQUE,
+            boldItalic=FONT_BOLD_OBLIQUE,
+        )
+        _registered = True

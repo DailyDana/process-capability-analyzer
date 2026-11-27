@@ -27,6 +27,8 @@ from app.reporting.study_pdf import (
     DEFAULT_TITLE,
     MAX_LISTED_ITEMS,
     STATUS_LABELS,
+    STUDY_MAX_EXCLUSION_NOTES,
+    UNNAMED,
     SUMMARY_KEYS,
     StudyMeta,
     build_study_pdf_bytes,
@@ -187,17 +189,30 @@ class TestStudyPdf:
             pos += 1
 
     def test_cpk_and_ppk_with_three_decimals(self, study, pages):
-        text = " ".join(pages)
         front = _front(pages)
-        for r in study.results:
+        summary = front[front.index("Worst first"):]
+        text = " ".join(pages)
+        names = [study.results[i].spec.name for i in study.ranked]
+        for rank, i in enumerate(study.ranked, start=1):
+            r = study.results[i]
             if r.bundle is None:
                 continue
             cap = r.bundle.capability
             assert cap is r.outcome.capability
-            for value in (cap.capability.cpk, cap.performance.cpk):
-                shown = _num(value, 3)
-                assert shown in front, (r.spec.name, shown)   # summary table
-                assert shown in text
+            cpk, ppk = _num(cap.capability.cpk, 3), _num(cap.performance.cpk, 3)
+            # summary table: in this characteristic's own row, Cpk before Ppk
+            start = summary.index(r.spec.name)
+            end = summary.index(names[rank], start) if rank < len(names) else len(summary)
+            row = summary[start:end]
+            assert re.search(rf"{re.escape(cpk)}\s.*{re.escape(ppk)}\s", row + " ", re.S), (r.spec.name, row)
+            # the characteristic's own section: Cpk and Ppk rows of the capability tables
+            sec_start = text.index(f"{rank}. {r.spec.name}")
+            sec_end = min([text.find(f"{k}. {n}", sec_start) for k, n in enumerate(names, 1)
+                           if k > rank and text.find(f"{k}. {n}", sec_start) > 0]
+                          + [text.index("7. Technical Appendix")])
+            section = text[sec_start:sec_end]
+            assert re.search(rf"Cpk\s+{re.escape(cpk)}", section), (r.spec.name, cpk)
+            assert re.search(rf"Ppk\s+{re.escape(ppk)}", section), (r.spec.name, ppk)
 
     def test_failure_reason_in_not_analysed(self, study, pages):
         front = _front(pages)
@@ -302,9 +317,41 @@ HOSTILE_NAMES = [
     "abc\u202edef",
     "直径 🔧",
 ]
-CJK_NAME = "直径 🔧"
 HOSTILE_UNIT = '<font name="Courier">u</font>\t$\\frac{'
 HUGE_ERROR = ('<a href="http://evil">click</a> &amp; <img src="x.png"/> ' * 4000)[:131_072]
+
+
+#: Keys whose presence anywhere in the PDF object graph means a link, an action,
+#: script or an embedded/external file.
+FORBIDDEN_KEYS = frozenset({"/Annots", "/URI", "/Launch", "/GoToR", "/GoToE", "/JavaScript", "/JS",
+                            "/OpenAction", "/AA", "/EmbeddedFile", "/EmbeddedFiles", "/SubmitForm",
+                            "/ImportData", "/RichMedia"})
+
+
+def _object_keys(reader: PdfReader) -> set[str]:
+    """Every dictionary key and name value reachable from the trailer."""
+    from pypdf.generic import ArrayObject, DictionaryObject, IndirectObject, NameObject
+
+    seen: set[tuple[int, int]] = set()
+    found: set[str] = set()
+    stack = [reader.trailer]
+    while stack:
+        obj = stack.pop()
+        if isinstance(obj, IndirectObject):
+            ref = (obj.idnum, obj.generation)
+            if ref in seen:
+                continue
+            seen.add(ref)
+            stack.append(obj.get_object())
+        elif isinstance(obj, DictionaryObject):
+            for k, v in obj.items():
+                found.add(str(k))
+                stack.append(v)
+        elif isinstance(obj, ArrayObject):
+            stack.extend(obj)
+        elif isinstance(obj, NameObject):
+            found.add(str(obj))
+    return found
 
 
 def _shown(text: str, limit: int) -> str:
@@ -340,9 +387,9 @@ class TestHostileText:
         s, data = hostile
         text = _squash(" ".join(_pages(data)))
         for name in HOSTILE_NAMES:
-            if name == CJK_NAME:
-                continue  # DejaVu Sans has no CJK glyphs: the PDF builds, the glyphs are blank
             assert _squash(_shown(name, HEADING_TEXT_LIMIT)) in text, name[:40]
+        # no glyph in DejaVu Sans: shown as code points, not as blank boxes
+        assert "[U+76F4][U+5F84][U+1F527]" in text
         assert "truncated" in text
         assert _squash("first line ↵ second line") in text
         assert "abc[U+202E]def" in text
@@ -350,6 +397,13 @@ class TestHostileText:
         assert _squash('<a href="http://w">warn</a> ↵ line two') in text
         assert _squash('<a href="http://t">T</a> ↵ study') in text          # footer title
         assert _squash('<font name="Courier">u</font> ⇥ $\\frac{') in text    # unit, heading
+
+    def test_short_names_in_their_own_heading(self, hostile):
+        s, data = hostile
+        lines = {ln.strip() for page in _pages(data) for ln in page.splitlines()}
+        for row in summary_rows(s):
+            if row["name"] in ("<", "&", "&lt;b&gt;", "</para><para>"):
+                assert f"{row['rank']}. {row['name']}" in lines, row["name"]
 
     def test_long_lists_are_capped(self, hostile):
         _, data = hostile
@@ -359,18 +413,22 @@ class TestHostileText:
     def test_no_link_annotation_or_external_resource(self, hostile):
         s, data = hostile
         reader = PdfReader(io.BytesIO(data))
+        keys = _object_keys(reader)
+        assert not keys & FORBIDDEN_KEYS, keys & FORBIDDEN_KEYS
         n_images = 0
         for page in reader.pages:
-            assert "/Annots" not in page, "a link annotation was embedded"
             xobjects = page["/Resources"].get("/XObject") or {}
             for obj in xobjects.values():
                 obj = obj.get_object()
                 assert obj["/Subtype"] == "/Image"
+                assert "/F" not in obj and "/FFilter" not in obj   # no external image file
                 n_images += 1
-        assert b"/URI" not in data and b"/Launch" not in data and b"/GoToR" not in data
-        assert b"win.ini" not in data and b"evil" not in data
         # two control charts per analysed characteristic, nothing else
         assert n_images == 2 * sum(r.bundle is not None for r in s.results)
+        # the only text in the document information is the clean title and author
+        info = {k: str(v) for k, v in (reader.metadata or {}).items()}
+        assert info["/Title"] == '<a href="http://t">T</a> ↵ study'
+        assert not any("win.ini" in v or "evil" in v for v in info.values())
 
     def test_courier_font_tag_was_not_obeyed(self, hostile):
         _, data = hostile
@@ -378,3 +436,136 @@ class TestHostileText:
             fonts = page["/Resources"].get("/Font") or {}
             for f in fonts.values():
                 assert "Courier" not in str(f.get_object()["/BaseFont"])
+
+
+# ---------------------------------------------------------------------------
+# Layout of the summary table and long lists (fix round 1)
+# ---------------------------------------------------------------------------
+def _captured_story(study, **kwargs) -> tuple[list, bytes]:
+    captured: list[list] = []
+    real = SimpleDocTemplate.build
+
+    def capture(self, flowables, *a, **k):
+        captured.append(list(flowables))
+        return real(self, flowables, *a, **k)
+
+    with mock.patch.object(SimpleDocTemplate, "build", capture):
+        data = build_study_pdf_bytes(study, **kwargs)
+    return captured[0], data
+
+
+def _summary(story: list) -> Table:
+    return next(f for f in story if isinstance(f, Table) and f._cellvalues[0][0] == "#")
+
+
+@pytest.fixture(scope="module")
+def wide_study():
+    """12+ characteristics, n >= 1000, X-bar/S, negative, large and infinite indices."""
+    rng = np.random.RandomState(9)
+    cols, specs = {}, []
+    for k in range(10):
+        cols[f"Char {k:02d}"] = list(np.round(rng.normal(10.0, 0.3, 1200), 4))
+        specs.append(CharacteristicSpec(f"Char {k:02d}", lsl=8.5, usl=11.5, unit="mm",
+                                        subgroup_size=10 if k % 2 else 5))
+    cols["Negative small"] = list(np.round(rng.normal(11.55, 0.3, 1200), 4))    # Cpk about -0.05
+    specs.append(CharacteristicSpec("Negative small", lsl=8.5, usl=11.5))
+    cols["Negative large"] = list(np.round(rng.normal(9000.0, 1.0, 1200), 4))   # far outside
+    specs.append(CharacteristicSpec("Negative large", lsl=8.5, usl=11.5))
+    cols["Huge"] = list(np.round(10.0 + rng.normal(0, 1e-6, 1200), 7))          # Cp ~ 1e8
+    specs.append(CharacteristicSpec("Huge", lsl=-1e3, usl=1e3))
+    cols["Twelve"] = list(np.round(rng.normal(12.0, 0.1, 1200), 4))             # Cpk ~ -1.67
+    specs.append(CharacteristicSpec("Twelve", lsl=8.5, usl=11.5))
+    cols["Constant out"] = [13.0] * 1200                                        # -inf
+    specs.append(CharacteristicSpec("Constant out", lsl=8.0, usl=12.0))
+    s = run_study(_frame(cols), specs)
+    assert len(s.results) >= 12
+    return s
+
+
+class TestSummaryLayout:
+    def test_every_plain_cell_fits_its_column(self, wide_study):
+        from reportlab.pdfbase.pdfmetrics import stringWidth
+
+        story, _ = _captured_story(wide_study)
+        table = _summary(story)
+        widths = table._colWidths
+        checked = 0
+        for r, row in enumerate(table._cellvalues):
+            for c, cell in enumerate(row):
+                assert isinstance(cell, str), (r, c)
+                st = table._cellStyles[r][c]
+                room = widths[c] - st.leftPadding - st.rightPadding
+                assert stringWidth(cell, st.fontname, st.fontsize) <= room + 1e-6, (r, c, cell)
+                checked += 1
+        assert checked == len(table._cellvalues) * 11
+
+    def test_indices_shown_with_three_decimals_or_a_short_form(self, wide_study):
+        story, _ = _captured_story(wide_study)
+        table = _summary(story)
+        rows = {row[1]: row for row in table._cellvalues[1:]}
+        raw = {r["name"]: r for r in summary_rows(wide_study)}
+        assert rows["Constant out"][7] == "-inf"
+        for name in ("Negative small", "Twelve", "Char 00"):
+            assert rows[name][7] == _num(raw[name]["cpk"], 3)       # ordinary values unchanged
+        assert rows["Negative small"][7].startswith("-0.")
+        huge = rows["Huge"][6]
+        assert "e+" in huge and float(huge) == pytest.approx(raw["Huge"]["cp"], rel=0.05)
+        assert float(rows["Negative large"][9]) == pytest.approx(raw["Negative large"]["ppk"], rel=0.05)
+
+    def test_notes_are_listed_under_the_table(self):
+        values = _normal(5, 10.0, 0.3, 100)
+        values[12] = None
+        s = run_study(_frame({"G": values}), [CharacteristicSpec("G", lsl=8.0, usl=12.0)])
+        story, data = _captured_story(s)
+        assert len(_summary(story)._cellvalues[0]) == 11          # no narrow "Note" column
+        assert "1. G: 1 incomplete subgroup left out" in " ".join(_pages(data))
+
+    def test_unnamed_characteristic_gets_a_placeholder(self):
+        s = run_study(_frame({"   ": _normal(1, 10.0, 0.3, 100)}),
+                      [CharacteristicSpec("   ", lsl=8.0, usl=12.0)])
+        story, data = _captured_story(s)
+        assert _summary(story)._cellvalues[1][1] == UNNAMED
+        text = " ".join(_pages(data))
+        assert f"1. {UNNAMED}" in text
+
+    def test_unknown_status_is_escaped(self, study):
+        import dataclasses
+        from types import SimpleNamespace
+
+        i = next(i for i, r in enumerate(study.results) if r.bundle is not None)
+        odd = dataclasses.replace(study.results[i],
+                                  status=SimpleNamespace(value='<a href="http://z">odd</a>'))
+        results = study.results[:i] + (odd,) + study.results[i + 1:]
+        s2 = dataclasses.replace(study, results=results)
+        data = build_study_pdf_bytes(s2)
+        assert not _object_keys(PdfReader(io.BytesIO(data))) & FORBIDDEN_KEYS
+        assert '<a href="http://z">odd</a>' in " ".join(_pages(data))
+
+
+class TestListBudgets:
+    def test_many_long_warnings_stay_short(self, study):
+        warnings = [f"w{i} " + "x " * 50_000 for i in range(251)]
+        data = build_study_pdf_bytes(study, warnings=warnings)
+        text = " ".join(_pages(data))
+        assert "more notes not listed" in text
+        base = len(_pages(build_study_pdf_bytes(study)))
+        assert len(PdfReader(io.BytesIO(data)).pages) <= base + 12
+
+    def test_many_failed_characteristics_with_long_reasons(self):
+        specs = [CharacteristicSpec(f"F{i}", error="Row 2: " + "bad " * 20_000) for i in range(100)]
+        s = run_study(_frame({"A": [1.0]}), specs)
+        text = " ".join(_pages(build_study_pdf_bytes(s)))
+        assert "more characteristics not listed" in text
+
+    def test_exclusion_notes_are_capped_in_the_study(self):
+        raw = _normal(4, 10.0, 0.3, 3000)
+        for i in range(0, 3000, 2):
+            raw[i] = f"text cell {i} " + "z" * 300
+        s = run_study(_frame({"Bore": raw}), [CharacteristicSpec("Bore", lsl=8.0, usl=12.0,
+                                                                   subgroup_size=1)])
+        assert len(s.results[0].bundle.methodology.exclusion_notes) == 1500
+        story, data = _captured_story(s)
+        texts = [f.getPlainText() for f in story if hasattr(f, "getPlainText")]
+        assert sum(t.startswith("• Row ") for t in texts) == STUDY_MAX_EXCLUSION_NOTES
+        assert "… and 1,450 more excluded observation notes not listed" in " ".join(texts)
+        assert len(PdfReader(io.BytesIO(data)).pages) < 40

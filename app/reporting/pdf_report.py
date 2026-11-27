@@ -49,7 +49,13 @@ from app.charts import render as chart_render
 from app.charts.model import ChartPairModel
 from app.explain.derivations import Derivation, ascii_rows
 from app.reporting.bundle import AnalysisBundle
-from app.reporting.fonts import FONT_BOLD, FONT_REGULAR, register_fonts
+from app.reporting.fonts import (
+    FONT_BOLD,
+    FONT_BOLD_OBLIQUE,
+    FONT_OBLIQUE,
+    FONT_REGULAR,
+    register_fonts,
+)
 
 __all__ = [
     "build_pdf_bytes",
@@ -65,6 +71,9 @@ __all__ = [
     "para_text",
     "cell_text",
     "fit_width",
+    "budgeted",
+    "MAX_CELL_HEIGHT",
+    "LIST_TEXT_BUDGET",
 ]
 
 NA = "n/a"
@@ -88,35 +97,54 @@ HEADING_TEXT_LIMIT = 200
 CELL_TEXT_LIMIT = 500
 #: Longest text handed to matplotlib for a chart title or axis label.
 CHART_LABEL_LIMIT = 80
+#: Tallest a wrapped table cell may grow (points). The frame of an A4 page with
+#: these margins is about 740 pt high; the rest is left for the repeated header
+#: row and the cell padding.
+MAX_CELL_HEIGHT = 600.0
+#: Characters a list of notes may use in total before the rest is only counted.
+LIST_TEXT_BUDGET = 20_000
 
 _LINE_BREAK = " ↵ "
 _TAB = " ⇥ "
-_LINE_BREAKS = ("\r\n", "\r", "\n", "\u0085", " ", " ", "\x0b", "\x0c")
-#: Bidirectional controls: shown as code points so they cannot reorder the text.
-_BIDI_CONTROLS = frozenset(
-    "؜‎‏‪‫‬‭‮⁦⁧⁨⁩"
-)
+_LINE_BREAKS = ("\r\n", "\r", "\n", "\x85", " ", " ", "\x0b", "\x0c")
+_glyphs: Optional[frozenset] = None
+
+
+def _glyph_set() -> frozenset:
+    """Code points that all four registered DejaVu faces can draw."""
+    global _glyphs
+    if _glyphs is None:
+        from reportlab.pdfbase import pdfmetrics
+
+        register_fonts()
+        faces = [set(pdfmetrics.getFont(name).face.charToGlyph)
+                 for name in (FONT_REGULAR, FONT_BOLD, FONT_OBLIQUE, FONT_BOLD_OBLIQUE)]
+        _glyphs = frozenset(set.intersection(*faces))
+    return _glyphs
 
 
 def clean_text(value: object) -> str:
     """``str(value)`` made safe to draw: identity for ordinary text.
 
-    Line breaks become `` ↵ ``, tabs `` ⇥ ``; other control characters and
-    bidirectional controls (e.g. U+202E) become a visible ``[U+XXXX]``; an
-    unpaired surrogate becomes U+FFFD.
+    Line breaks become `` ↵ ``, tabs `` ⇥ ``. Control and format characters
+    (Unicode categories Cc and Cf: bidirectional controls such as U+202E,
+    zero-width space, BOM, soft hyphen) and characters the report font has no
+    glyph for (CJK, emoji) become a visible ``[U+XXXX]``; an unpaired
+    surrogate becomes U+FFFD.
     """
     text = "" if value is None else str(value)
-    if text.isprintable() and not any(ch in _BIDI_CONTROLS for ch in text):
+    if text.isascii() and text.isprintable():
         return text  # fast path: nothing to change
     for br in _LINE_BREAKS:
         text = text.replace(br, _LINE_BREAK)
     text = text.replace("\t", _TAB)
+    glyphs = _glyph_set()
     out = []
     for ch in text:
         cp = ord(ch)
         if 0xD800 <= cp <= 0xDFFF:
             out.append("�")
-        elif ch in _BIDI_CONTROLS or unicodedata.category(ch) == "Cc":
+        elif unicodedata.category(ch) in ("Cc", "Cf") or (cp > 0x7E and cp not in glyphs):
             out.append(f"[U+{cp:04X}]")
         else:
             out.append(ch)
@@ -143,8 +171,9 @@ def cell_text(value: object, limit: int = CELL_TEXT_LIMIT) -> str:
 def fit_width(text: str, width: float, font: str = FONT_REGULAR, size: float = 8) -> str:
     """Plain (non-wrapping) text cut with ``…`` so that it fits ``width`` points.
 
-    Needs the font registered (:func:`register_fonts`). Identity when it fits.
+    Registers the fonts when needed. Identity when the text fits.
     """
+    register_fonts()
     text = clip_text(clean_text(text), CELL_TEXT_LIMIT)
     if stringWidth(text, font, size) <= width:
         return text
@@ -157,6 +186,27 @@ def fit_width(text: str, width: float, font: str = FONT_REGULAR, size: float = 8
         else:
             hi = mid - 1
     return text[:lo] + ell
+
+
+def budgeted(items: Sequence[object], max_items: int, max_chars: int = LIST_TEXT_BUDGET,
+             per_item: int = PARAGRAPH_TEXT_LIMIT) -> tuple[list[str], int]:
+    """The leading items of a list within both budgets, cleaned and clipped; and how many are left.
+
+    Each item is clipped to ``per_item`` characters. Items are taken while
+    fewer than ``max_items`` are taken and their total length stays within
+    ``max_chars`` (the first item is always taken).
+    """
+    shown: list[str] = []
+    used = 0
+    for item in items:
+        if len(shown) >= max_items:
+            break
+        text = cell_text(item, per_item)
+        if shown and used + len(text) > max_chars:
+            break
+        shown.append(text)
+        used += len(text)
+    return shown, len(items) - len(shown)
 
 
 def _chart_label(text: str) -> str:
@@ -317,7 +367,7 @@ def _cover(story: list, bundle: AnalysisBundle) -> None:
         _U_SMALL))
 
 
-def _methodology(story: list, bundle: AnalysisBundle) -> None:
+def _methodology(story: list, bundle: AnalysisBundle, max_notes: Optional[int] = None) -> None:
     story.append(_p("1. Data &amp; Methodology", _U_H1))
     cap = bundle.capability
     spec = cap.spec
@@ -342,8 +392,18 @@ def _methodology(story: list, bundle: AnalysisBundle) -> None:
     if bundle.methodology is not None and bundle.methodology.exclusion_notes:
         story.append(Spacer(1, 3 * mm))
         story.append(_p("<b>Excluded observations</b>", _U_H2))
-        for note in bundle.methodology.exclusion_notes:
-            story.append(_p(f"• {para_text(note)}", _U_SMALL))
+        notes = bundle.methodology.exclusion_notes
+        if max_notes is None:
+            for note in notes:
+                story.append(_p(f"• {para_text(note)}", _U_SMALL))
+        else:
+            shown, hidden = budgeted(notes, max_notes)
+            for note in shown:
+                story.append(_p(f"• {_xml_escape(note)}", _U_SMALL))
+            if hidden:
+                story.append(_p(
+                    f"… and {hidden:,} more excluded observation notes not listed "
+                    "(all are counted in the table above).", _U_SMALL))
 
 
 def _descriptive(story: list, bundle: AnalysisBundle) -> None:
@@ -369,6 +429,47 @@ def _descriptive(story: list, bundle: AnalysisBundle) -> None:
     story.append(_p(
         "Sample statistics with Bessel's correction (ddof = 1). Values are "
         "rounded for display; all calculations retain full precision.", _U_SMALL))
+
+
+#: Width of the violations table's "Affected obs." column, and the table's cell padding.
+_INDEX_COLUMN_WIDTH = 42 * mm
+_CELL_PADDING = 10.0
+
+
+def _index_cell(indices: Sequence[int], width: float) -> Paragraph:
+    """The "Affected obs." cell: every index while the cell fits, else cut between indices.
+
+    When the whole list wraps within :data:`MAX_CELL_HEIGHT` at ``width`` the
+    text is exactly ``", ".join(indices)`` (as before). Otherwise the longest
+    leading part that fits is shown, cut after a whole index and followed by
+    ``… (+N more)``. Only as many indices as could possibly fit are joined.
+    """
+    register_fonts()
+    style = _U_CELL
+    n = len(indices)
+    lines = int(MAX_CELL_HEIGHT // style.leading)
+    per_line = max(1, int(width // stringWidth("0,", style.fontName, style.fontSize)))
+    bound = min(n, lines * per_line + 1)   # more indices than this can never fit
+
+    def fits(text: str) -> bool:
+        return Paragraph(text, style).wrap(width, 1e9)[1] <= MAX_CELL_HEIGHT
+
+    if bound == n:
+        full = ", ".join(str(i) for i in indices)
+        if fits(full):
+            return Paragraph(full, style)
+
+    def cut(k: int) -> str:
+        return ", ".join(str(i) for i in indices[:k]) + f" … (+{n - k:,} more)"
+
+    lo, hi = 1, bound
+    while lo < hi:  # most leading indices that still fit with the mark
+        mid = (lo + hi + 1) // 2
+        if fits(cut(mid)):
+            lo = mid
+        else:
+            hi = mid - 1
+    return Paragraph(cut(lo), style)
 
 
 def _spc(story: list, bundle: AnalysisBundle,
@@ -427,11 +528,11 @@ def _spc(story: list, bundle: AnalysisBundle,
                 _p(para_text(v.rule_name, CELL_TEXT_LIMIT), _U_CELL),
                 cell_text(v.rule_set.value),
                 cell_text(v.direction.value),
-                _p(para_text(", ".join(str(i) for i in v.indices), CELL_TEXT_LIMIT), _U_CELL),
+                _index_cell(v.indices, _INDEX_COLUMN_WIDTH - _CELL_PADDING),
                 _p(para_text(v.explanation, CELL_TEXT_LIMIT), _U_CELL),
             ])
         t = Table(data,
-                  colWidths=[14 * mm, 34 * mm, 20 * mm, 16 * mm, 24 * mm, 62 * mm],
+                  colWidths=[14 * mm, 30 * mm, 18 * mm, 14 * mm, _INDEX_COLUMN_WIDTH, 52 * mm],
                   repeatRows=1)
         t.setStyle(_U_TABLE_STYLE)
         story.append(t)
@@ -650,6 +751,7 @@ def characteristic_story(
     *,
     derivations: Sequence[Derivation] = (),
     include_appendix: bool = True,
+    max_exclusion_notes: Optional[int] = None,
 ) -> list:
     """The flowables of one characteristic's sections, without the cover.
 
@@ -658,11 +760,13 @@ def characteristic_story(
     ``include_appendix`` is False, then 8 (calculations) when ``derivations``
     are given. :func:`build_pdf_bytes` puts this after its cover; the study
     report uses it once per characteristic and prints the appendix once.
-    Matplotlib figures are closed as soon as they are embedded.
+    ``max_exclusion_notes`` (study report) lists at most that many excluded
+    observation notes, within :data:`LIST_TEXT_BUDGET` characters; ``None``
+    (the single report) lists them all. Matplotlib figures are closed as soon as they are embedded.
     """
     register_fonts()
     story: list = []
-    _methodology(story, bundle)
+    _methodology(story, bundle, max_exclusion_notes)
     story.append(Spacer(1, 4 * mm))
     _descriptive(story, bundle)
     story.append(PageBreak())

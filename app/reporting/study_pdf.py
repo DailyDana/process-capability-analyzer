@@ -26,21 +26,22 @@ import io
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Optional, Sequence
+from xml.sax.saxutils import escape as _xml_escape
 
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.units import mm
+from reportlab.pdfbase.pdfmetrics import stringWidth
 from reportlab.platypus import PageBreak, SimpleDocTemplate, Spacer, Table
 
 from app.explain.derivations import capability_derivations
 from app.reporting.fonts import FONT_BOLD, FONT_REGULAR, register_fonts
 from app.reporting.pdf_report import (
-    CELL_TEXT_LIMIT,
     HEADING_TEXT_LIMIT,
+    LIST_TEXT_BUDGET,
     NA,
     _LIMIT_RED,
     _OK_GREEN,
     _U_BODY,
-    _U_CELL,
     _U_H1,
     _U_H2,
     _U_SMALL,
@@ -50,6 +51,7 @@ from app.reporting.pdf_report import (
     _kv_table,
     _num,
     _p,
+    budgeted,
     cell_text,
     characteristic_story,
     clip_text,
@@ -68,6 +70,8 @@ __all__ = [
     "SUMMARY_NOTE_LIMIT",
     "WARNING_TEXT_LIMIT",
     "MAX_LISTED_ITEMS",
+    "STUDY_MAX_EXCLUSION_NOTES",
+    "UNNAMED",
     "StudyMeta",
     "summary_rows",
     "summary_table",
@@ -92,12 +96,16 @@ SUMMARY_KEYS = ("rank", "name", "unit", "n", "chart", "stable", "cp", "cpk", "pp
 _SUMMARY_HEADER = ["#", "Characteristic", "Unit", "n", "Chart", "Stable", "Cp", "Cpk", "Pp", "Ppk",
                    "Status", "Note"]
 
+#: Shown for a characteristic whose name is empty or only blanks.
+UNNAMED = "(unnamed)"
 #: Longest note in the summary table (the full reason is in "Not analysed").
 SUMMARY_NOTE_LIMIT = 80
 #: Longest single loader warning printed.
 WARNING_TEXT_LIMIT = 1000
 #: Most failed characteristics, unspecified columns or warnings listed one by one.
 MAX_LISTED_ITEMS = 200
+#: Most excluded-observation notes listed per characteristic in the study report.
+STUDY_MAX_EXCLUSION_NOTES = 50
 
 #: Status colour in the summary table (existing report colours only; others plain).
 _STATUS_COLOURS = {
@@ -110,9 +118,14 @@ _STATUS_COLOURS = {
 _PAGE_WIDTH, _PAGE_HEIGHT = A4
 _MARGIN_X = 18 * mm
 _FRAME_WIDTH = _PAGE_WIDTH - 2 * _MARGIN_X
-#: Summary column widths (mm); they add up to the frame width (174 mm).
-_SUMMARY_WIDTHS_MM = (6, 34, 13, 9, 11, 11, 12, 12, 12, 12, 24, 18)
-_CELL_PADDING = 10  # left + right padding of the report table style, points
+#: Summary table in the PDF: every column but "Note" (the notes are listed under
+#: the table, so long words are never broken in a narrow column). Widths in mm
+#: add up to the frame width (174 mm); every cell is one plain line.
+_SUMMARY_PDF_COLUMNS = (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
+_SUMMARY_WIDTHS_MM = (8, 31, 11, 12, 11, 12, 16, 16, 16, 16, 25)
+_SUMMARY_FONT_SIZE = 7.5
+_SUMMARY_PADDING = 3  # points, left and right
+_INDEX_COLUMNS = (6, 7, 8, 9)
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,6 +149,11 @@ def _status(result: "CharacteristicResult") -> str:
 
 def _name(result: "CharacteristicResult") -> str:
     return str(result.spec.name).strip()
+
+
+def _shown_name(name: str) -> str:
+    """A name for display: :data:`UNNAMED` when it is empty or only blanks."""
+    return name if name.strip() else UNNAMED
 
 
 def _note(result: "CharacteristicResult") -> str:
@@ -188,54 +206,98 @@ def _yes_no(value: Optional[bool]) -> str:
     return NA if value is None else ("yes" if value else "no")
 
 
+def _status_label(status: str) -> str:
+    return STATUS_LABELS.get(status, status)
+
+
 def summary_table(study: "StudyOutcome") -> tuple[list[str], list[list[str]]]:
     """The summary as display text: header and one row of strings per characteristic.
 
     Indices with 3 decimals, missing values ``n/a``, non-finite ones ``+inf``,
     ``-inf`` or ``NaN``; texts cleaned (line breaks and control characters
-    visible) and clipped. The PDF and the console print this same table.
+    visible) and clipped; an empty name shows as :data:`UNNAMED`. The PDF and
+    the console print this same table (the PDF lists the notes under it).
     """
     rows = []
     for row in summary_rows(study):
         rows.append([
             str(row["rank"]),
-            cell_text(row["name"]),
+            cell_text(_shown_name(str(row["name"]))),
             cell_text(row["unit"]),
             NA if row["n"] is None else str(row["n"]),
-            str(row["chart"]),
+            cell_text(row["chart"]),
             _yes_no(row["stable"]),
             _num(row["cp"], 3),
             _num(row["cpk"], 3),
             _num(row["pp"], 3),
             _num(row["ppk"], 3),
-            STATUS_LABELS.get(str(row["status"]), str(row["status"])),
+            cell_text(_status_label(str(row["status"]))),
             cell_text(row["note"], SUMMARY_NOTE_LIMIT),
         ])
     return list(_SUMMARY_HEADER), rows
 
 
-def _summary_flowable(study: "StudyOutcome") -> Table:
+def _fit_index(shown: str, value: object, width: float, font: str, size: float) -> str:
+    """An index cell that fits its column: as shown, else in a shorter number format."""
+    if stringWidth(shown, font, size) <= width:
+        return shown
+    try:
+        x = float(value)
+    except (TypeError, ValueError):
+        return fit_width(shown, width, font, size)
+    for spec in (".3g", ".2g", ".1g"):
+        short = format(x, spec)
+        if stringWidth(short, font, size) <= width:
+            return short
+    return fit_width(shown, width, font, size)
+
+
+def _summary_flowable(study: "StudyOutcome") -> list:
+    """The summary table (one plain line per cell, fitted to its column) and the notes under it."""
     header, rows = summary_table(study)
-    statuses = [str(r["status"]) for r in summary_rows(study)]
+    raw = summary_rows(study)
     widths = [w * mm for w in _SUMMARY_WIDTHS_MM]
-    name_w, unit_w = widths[1] - _CELL_PADDING, widths[2] - _CELL_PADDING
-    data: list[list[object]] = [header]
-    for row in rows:
-        cells: list[object] = list(row)
-        # Name and unit stay plain cells (one line, cut with "…" to the column;
-        # the full name heads the characteristic's own section).
-        cells[1] = fit_width(row[1], name_w)
-        cells[2] = fit_width(row[2], unit_w)
-        cells[11] = _p(para_text(row[11], CELL_TEXT_LIMIT), _U_CELL) if row[11] else ""
+    size = _SUMMARY_FONT_SIZE
+    keys = ("cp", "cpk", "pp", "ppk")
+    data: list[list[object]] = [
+        [fit_width(header[c], widths[k] - 2 * _SUMMARY_PADDING, FONT_BOLD, size)
+         for k, c in enumerate(_SUMMARY_PDF_COLUMNS)]
+    ]
+    for row, raw_row in zip(rows, raw):
+        cells: list[object] = []
+        for k, c in enumerate(_SUMMARY_PDF_COLUMNS):
+            room = widths[k] - 2 * _SUMMARY_PADDING
+            font = FONT_BOLD if (c == 10 and raw_row["status"] in _STATUS_COLOURS) else FONT_REGULAR
+            if c in _INDEX_COLUMNS:
+                cells.append(_fit_index(row[c], raw_row[keys[c - 6]], room, font, size))
+            else:
+                cells.append(fit_width(row[c], room, font, size))
         data.append(cells)
     table = Table(data, colWidths=widths, repeatRows=1)
     table.setStyle(_U_TABLE_STYLE)
-    for i, status in enumerate(statuses, start=1):
-        colour = _STATUS_COLOURS.get(status)
+    table.setStyle([
+        ("FONTSIZE", (0, 0), (-1, -1), size),
+        ("LEFTPADDING", (0, 0), (-1, -1), _SUMMARY_PADDING),
+        ("RIGHTPADDING", (0, 0), (-1, -1), _SUMMARY_PADDING),
+    ])
+    for i, raw_row in enumerate(raw, start=1):
+        colour = _STATUS_COLOURS.get(str(raw_row["status"]))
         if colour is not None:
             table.setStyle([("TEXTCOLOR", (10, i), (10, i), colour),
                             ("FONTNAME", (10, i), (10, i), FONT_BOLD)])
-    return table
+    out: list = [table]
+    # Notes for analysed characteristics (failure reasons are in "Not analysed").
+    noted = [(row, raw_row) for row, raw_row in zip(rows, raw)
+             if raw_row["note"] and raw_row["status"] != "failed"]
+    if noted:
+        out.append(Spacer(1, 2 * mm))
+        shown, hidden = budgeted([f"{row[0]}. {row[1]}: {row[11]}" for row, _ in noted],
+                                 MAX_LISTED_ITEMS)
+        for item in shown:
+            out.append(_p(f"• {_xml_escape(item)}", _U_SMALL))
+        if hidden:
+            out.append(_p(f"… and {hidden:,} more notes not listed.", _U_SMALL))
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -246,10 +308,14 @@ def _title(meta: StudyMeta) -> str:
 
 
 def _bullets(story: list, items: Sequence[str], limit: int, what: str) -> None:
-    """One small paragraph per item (cleaned, clipped, escaped), at most MAX_LISTED_ITEMS."""
-    for item in items[:MAX_LISTED_ITEMS]:
-        story.append(_p(f"• {para_text(item, limit)}", _U_SMALL))
-    hidden = len(items) - MAX_LISTED_ITEMS
+    """One small paragraph per item (cleaned, clipped, escaped).
+
+    At most :data:`MAX_LISTED_ITEMS` items and :data:`LIST_TEXT_BUDGET`
+    characters; the rest is counted ("… and N more").
+    """
+    shown, hidden = budgeted(items, MAX_LISTED_ITEMS, per_item=limit)
+    for item in shown:
+        story.append(_p(f"• {_xml_escape(item)}", _U_SMALL))
     if hidden > 0:
         story.append(_p(f"… and {hidden:,} more {what} not listed.", _U_SMALL))
 
@@ -275,7 +341,7 @@ def _cover(story: list, study: "StudyOutcome", meta: StudyMeta, n_warnings: int)
     counts = {value: 0 for value in STATUS_LABELS}
     for r in study.results:
         counts[_status(r)] = counts.get(_status(r), 0) + 1
-    rows += [(STATUS_LABELS[value], counts[value]) for value in STATUS_LABELS]
+    rows += [(_status_label(value), count) for value, count in counts.items()]
     if study.unspecified_columns:
         rows.append(("Columns without a specification", len(study.unspecified_columns)))
     if n_warnings:
@@ -299,12 +365,16 @@ def _not_analysed(story: list, study: "StudyOutcome") -> None:
     if failed:
         story.append(_p(
             "These characteristics have a specification but could not be analysed:", _U_BODY))
-        for r in failed[:MAX_LISTED_ITEMS]:
-            story.append(_p(
-                f"• <b>{para_text(_name(r), HEADING_TEXT_LIMIT)}</b> — "
-                f"{para_text(r.outcome.error or 'No reason was given.')}",
-                _U_SMALL))
-        hidden = len(failed) - MAX_LISTED_ITEMS
+        used = listed = 0
+        for r in failed:
+            reason = cell_text(r.outcome.error or "No reason was given.")
+            if listed >= MAX_LISTED_ITEMS or (listed and used + len(reason) > LIST_TEXT_BUDGET):
+                break
+            name = cell_text(_shown_name(_name(r)), HEADING_TEXT_LIMIT)
+            story.append(_p(f"• <b>{_xml_escape(name)}</b> — {_xml_escape(reason)}", _U_SMALL))
+            used += len(reason)
+            listed += 1
+        hidden = len(failed) - listed
         if hidden > 0:
             story.append(_p(f"… and {hidden:,} more characteristics not listed.", _U_SMALL))
     if study.unspecified_columns:
@@ -331,16 +401,15 @@ def _characteristic(
     story: list, rank: int, result: "CharacteristicResult", include_calculations: bool
 ) -> None:
     unit = clean_text(result.spec.unit).strip() if result.spec.unit is not None else ""
-    heading = para_text(_name(result), HEADING_TEXT_LIMIT)
+    heading = para_text(_shown_name(_name(result)), HEADING_TEXT_LIMIT)
     if unit:
         heading += f" ({para_text(unit, HEADING_TEXT_LIMIT)})"
     story.append(PageBreak())
     story.append(_p(f"{rank}. {heading}", _U_H1))
     status = _status(result)
-    label = STATUS_LABELS.get(status, status)
-    colour = {"capable": "#2C7A2C", "failed": "#B00020", "unstable": "#B00020",
-              "not_capable": "#B00020"}.get(status)
-    shown = f"<font color='{colour}'>{label}</font>" if colour else label
+    label = para_text(_status_label(status), HEADING_TEXT_LIMIT)
+    colour = _STATUS_COLOURS.get(status)
+    shown = f"<font color='#{colour.hexval()[2:]}'>{label}</font>" if colour else label
     story.append(_p(f"<b>Status:</b> {shown}", _U_BODY))
     outcome = result.outcome
     if outcome.interpretation is not None:
@@ -353,6 +422,7 @@ def _characteristic(
         )
     story.extend(characteristic_story(
         result.bundle, outcome.chart_models, derivations=derivations, include_appendix=False,
+        max_exclusion_notes=STUDY_MAX_EXCLUSION_NOTES,
     ))
 
 
@@ -408,7 +478,7 @@ def build_study_pdf_bytes(
         "Worst first: by status, then by the smaller of Cpk and Ppk. "
         "Cp/Cpk use the within-subgroup sigma, Pp/Ppk the overall sigma.", _U_SMALL))
     story.append(Spacer(1, 2 * mm))
-    story.append(_summary_flowable(study))
+    story.extend(_summary_flowable(study))
     _not_analysed(story, study)
     _warnings(story, warnings)
 
