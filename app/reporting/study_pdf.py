@@ -320,7 +320,11 @@ class _SummaryTable(Table):
     def split(self, availWidth, availHeight):
         if self._note is None:
             return super().split(availWidth, availHeight)
-        parts = super().split(availWidth, availHeight - self._note_height(availWidth))
+        _, table_height = super().wrap(availWidth, availHeight)
+        if table_height > availHeight:   # breaks anyway: where it would without the note
+            parts = super().split(availWidth, availHeight)
+        else:                            # fits alone, not with the note: keep room for it
+            parts = super().split(availWidth, availHeight - self._note_height(availWidth))
         if len(parts) != 2:
             return []
         parts[-1].with_note(self._note, self._gap)

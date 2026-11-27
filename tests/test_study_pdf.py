@@ -621,6 +621,41 @@ class TestSummaryLayout:
             names = [t for _, t, _ in found if re.fullmatch(r"Row\d\d", t)]
             assert names == [f"Row{k + 1:02d}" for k in range(30)], offset
 
+    def test_rounding_note_stays_with_the_last_row_on_many_pages(self, study, monkeypatch):
+        # Tables of 60-110 rows split more than once; the note still follows the
+        # last row, exactly once, and no row is lost or repeated.
+        from reportlab.lib.pagesizes import A4
+        from reportlab.lib.units import mm
+
+        from app.reporting import study_pdf
+        from app.reporting.fonts import register_fonts
+
+        register_fonts()
+        real = study_pdf.summary_rows(study)[0]
+        for count in range(60, 111):
+            fake = [dict(real, rank=k + 1, name=f"Row{k + 1:03d}", note="") for k in range(count)]
+            monkeypatch.setattr(study_pdf, "summary_rows", lambda s, fake=fake: fake)
+            buf = io.BytesIO()
+            SimpleDocTemplate(buf, pagesize=A4, leftMargin=18 * mm, rightMargin=18 * mm,
+                              topMargin=16 * mm, bottomMargin=18 * mm).build(
+                study_pdf._summary_flowable(study))
+            found = []
+            pages = PdfReader(io.BytesIO(buf.getvalue())).pages
+            for number, page in enumerate(pages):
+                def visit(text, cm, tm, font, size, number=number):
+                    if text.strip():
+                        found.append((number, text.strip(), tm[5] * cm[3] + cm[5]))
+                page.extract_text(visitor_text=visit)
+            last_name = f"Row{count:03d}"
+            last = [(p, y) for p, t, y in found if t == last_name]
+            notes = [(p, y) for p, t, y in found if t.startswith("Indices are rounded")]
+            assert len(pages) >= 2, count
+            assert len(last) == 1 and len(notes) == 1, (count, last, notes)
+            assert notes[0][0] == last[0][0], f"{count} rows: note on another page"
+            assert notes[0][1] < last[0][1], f"{count} rows: note not under the table"
+            names = [t for _, t, _ in found if re.fullmatch(r"Row\d{3}", t)]
+            assert names == [f"Row{k + 1:03d}" for k in range(count)], count
+
     def test_status_colours_have_one_source(self):
         # Red and green are written once (pdf_report); every markup and table
         # style takes them from there, so changing one changes them everywhere.

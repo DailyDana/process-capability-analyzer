@@ -20,9 +20,7 @@ The left-out blocks are reported per characteristic.
 Trailing blanks: in a wide table a shorter column is padded with blank cells
 up to the length of the longest one. Rows after the last non-blank cell of a
 column are not inputs of that characteristic: they are not counted, noted or
-cut into blocks. Only empty cells are padding: a missing marker the operator
-typed (``-``, ``n/a``) is part of the column and noted. Blanks in the middle of
-a column are handled as usual.
+cut into blocks. Blanks in the middle of a column are handled as usual.
 
 Like the other services, ordinary user errors never raise: a characteristic
 that cannot be analysed comes back as ``FAILED`` with the reason in
@@ -39,7 +37,7 @@ from typing import Any, Optional, Sequence
 
 import pandas as pd
 
-from app.data.validation import DetailedCleaning
+from app.data.validation import DetailedCleaning, RowStatus
 from app.interpret.thresholds import InterpretationThresholds
 from app.reporting.bundle import AnalysisBundle, ExportMeta
 from app.services.analysis import (
