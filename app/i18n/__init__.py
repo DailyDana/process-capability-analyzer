@@ -23,7 +23,8 @@ Numbers enter the sentences as already formatted strings:
 
 from __future__ import annotations
 
-from math import isinf
+import string
+from math import isinf, isnan
 from typing import Mapping, Optional
 
 from app.i18n import catalog_en, catalog_tr
@@ -57,8 +58,23 @@ def _catalog(lang: str) -> Mapping[str, str]:
         ) from None
 
 
+def _fields(template: str) -> frozenset:
+    return frozenset(f for _, f, _, _ in _FORMATTER.parse(template) if f is not None)
+
+
+_FORMATTER = string.Formatter()
+#: Placeholder names of every template, per language (read-only, built once).
+_FIELDS: Mapping[str, Mapping[str, frozenset]] = {
+    lang: {key: _fields(value) for key, value in catalog.items()}
+    for lang, catalog in _CATALOGS.items()
+}
+
+
 def check_lang(lang: str) -> str:
-    """``lang`` itself when it is a supported language, else ``ValueError``."""
+    """``lang`` itself when it is a supported language.
+
+    Raises ``ValueError`` for any other value (``None`` and ``""`` included).
+    """
     _catalog(lang)
     return lang
 
@@ -66,10 +82,18 @@ def check_lang(lang: str) -> str:
 def t(key: str, lang: str = DEFAULT_LANG, /, **params: object) -> str:
     """The text of ``key`` in ``lang``, with ``params`` filled into its placeholders.
 
-    Raises ``ValueError`` for an unknown language and ``KeyError`` for an
-    unknown key (or a placeholder left without a value).
+    Raises ``ValueError`` for an unknown language, ``KeyError`` for an unknown
+    key or a placeholder left without a value, and ``TypeError`` for a
+    parameter the template does not use (a misspelt name would otherwise be
+    dropped silently). Parameter values are inserted as they are; braces in
+    them are not interpreted.
     """
     template = _catalog(lang)[key]
+    extra = set(params) - _FIELDS[lang][key]
+    if extra:
+        raise TypeError(
+            f"Text {key!r} has no placeholder(s) {', '.join(sorted(extra))}."
+        )
     return template.format(**params)
 
 
@@ -83,35 +107,82 @@ def _decimal(text: str, lang: str) -> str:
     return text.replace(".", ",") if lang == "tr" else text
 
 
-def fmt_num(x: float, decimals: int, lang: str = DEFAULT_LANG) -> str:
+def _special(x: Optional[float], lang: str) -> Optional[str]:
+    """The one spelling of a value that is not an ordinary number, else ``None``.
+
+    ``None`` -> the catalogue's "n/a" (``term.na``); ``+inf`` / ``-inf`` with
+    an explicit sign (as the interpretation texts always wrote it); NaN ->
+    ``nan``. The same in every formatter and language.
+    """
+    _catalog(lang)
+    if x is None:
+        return t("term.na", lang)
+    if isinf(x):
+        return "+inf" if x > 0 else "-inf"
+    if isnan(x):
+        return "nan"
+    return None
+
+
+def _no_negative_zero(text: str) -> str:
+    """``-0`` / ``-0.00`` (a tiny negative rounded away) without its sign."""
+    if text.startswith("-") and not any(c in "123456789" for c in text):
+        return text[1:]
+    return text
+
+
+def fmt_num(x: Optional[float], decimals: int, lang: str = DEFAULT_LANG) -> str:
     """``x`` with a fixed number of decimals and no thousands separator.
 
     ``fmt_num(1.33, 4) == "1.3300"``; ``fmt_num(1.33, 4, "tr") == "1,3300"``.
+    ``None``, infinities and NaN as in :func:`_special`; ``-0.00`` is written
+    ``0.00``. Raises ``ValueError`` for an unknown language.
     """
-    return _decimal(f"{x:.{int(decimals)}f}", lang)
+    special = _special(x, lang)
+    if special is not None:
+        return special
+    return _decimal(_no_negative_zero(f"{x:.{int(decimals)}f}"), lang)
 
 
 def fmt_spec(x: Optional[float], spec: str, lang: str = DEFAULT_LANG) -> str:
     """``format(x, spec)`` with the language's decimal mark.
 
-    In English the result is exactly ``format(x, spec)``; in Turkish the
-    decimal point becomes a comma (``1.33`` -> ``1,33``, ``1.2e+03`` ->
-    ``1,2e+03``). ``None`` is the catalogue's "n/a"; infinities are left as
-    ``format`` writes them (``inf``, ``-inf``).
+    For an ordinary number the English result is exactly ``format(x, spec)``
+    (apart from a rounded-away negative zero, ``-0.00`` -> ``0.00``); in
+    Turkish the decimal point becomes a comma (``1.33`` -> ``1,33``,
+    ``1.2e+03`` -> ``1,2e+03``). ``None`` is the catalogue's "n/a";
+    infinities are ``+inf`` / ``-inf``; NaN is ``nan``.
+
+    Raises ``ValueError`` for an unknown language and for a format spec with
+    a thousands separator (``,``) or a percent type (``%``): the first is
+    ambiguous next to a decimal comma, the second has its own function
+    (:func:`fmt_pct`).
     """
-    if x is None:
-        return t("term.na", lang)
-    if isinf(x):
-        _catalog(lang)
-        return format(x, spec)
-    return _decimal(format(x, spec), lang)
+    if "," in spec or "%" in spec:
+        raise ValueError(
+            f"Format spec {spec!r} is not supported: no thousands separator, "
+            "and use fmt_pct for percentages."
+        )
+    special = _special(x, lang)
+    if special is not None:
+        return special
+    return _decimal(_no_negative_zero(format(x, spec)), lang)
 
 
-def fmt_pct(x: float, decimals: int = 0, lang: str = DEFAULT_LANG) -> str:
-    """A fraction as a percentage: ``fmt_pct(0.15) == "15%"``, ``fmt_pct(0.15, 0, "tr") == "%15"``.
+def fmt_pct(x: Optional[float], decimals: int = 0, lang: str = DEFAULT_LANG) -> str:
+    """A FRACTION as a percentage: ``fmt_pct(0.15) == "15%"``, ``fmt_pct(0.15, 0, "tr") == "%15"``.
 
     The number is ``x * 100`` with ``decimals`` decimals, the same arithmetic
-    as an ``f"{x * 100:.0f}%"`` expression.
+    as an ``f"{x * 100:.0f}%"`` expression; a rounded-away negative zero has
+    no sign (``%0``, not ``%-0``). ``None`` is "n/a" without a percent sign;
+    infinities and NaN take the sign (``+inf%`` / ``%+inf``). Raises
+    ``ValueError`` for an unknown language.
     """
-    number = _decimal(f"{x * 100:.{int(decimals)}f}", lang)
+    special = _special(x, lang)
+    if special is not None:
+        if x is None:
+            return special
+        number = special
+    else:
+        number = _decimal(_no_negative_zero(f"{x * 100:.{int(decimals)}f}"), lang)
     return f"%{number}" if lang == "tr" else f"{number}%"

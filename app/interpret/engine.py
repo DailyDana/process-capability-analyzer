@@ -45,9 +45,7 @@ __all__ = ["interpret", "interpret_capability_report"]
 
 
 def _fmt(x: Optional[float], lang: str = DEFAULT_LANG) -> str:
-    """Format a number for conclusion text without losing meaning."""
-    if x is not None and isinf(x):
-        return "+inf" if x > 0 else "-inf"
+    """Format a number for conclusion text without losing meaning (``+inf`` keeps its sign)."""
     return fmt_spec(x, ".3g", lang)
 
 
@@ -476,6 +474,16 @@ def interpret_capability_report(
 interpret = interpret_capability_report
 
 
+#: The threshold fields each band sentence quotes (no entry for UNDEFINED:
+#: an undefined band has no wording, KeyError as before the catalogue).
+_BAND_BOUNDS = {
+    CapabilityCategory.INADEQUATE: ("marginal_min",),
+    CapabilityCategory.MARGINAL: ("marginal_min", "capable_min"),
+    CapabilityCategory.CAPABLE: ("capable_min", "excellent_min"),
+    CapabilityCategory.EXCELLENT: ("excellent_min",),
+}
+
+
 def _emit_index_band(
     conclusions: list[StatisticalConclusion],
     *,
@@ -500,14 +508,11 @@ def _emit_index_band(
     }[category]
     code = f"{topic.value}_{category.value}"
     # No wording exists for an UNDEFINED band (KeyError, as before the catalogue).
-    text = _t(
-        f"concl.{code}", lang,
-        label=label,
-        value=fmt_spec(value, ".3g", lang),
-        marginal_min=fmt_spec(thresholds.marginal_min, "g", lang),
-        capable_min=fmt_spec(thresholds.capable_min, "g", lang),
-        excellent_min=fmt_spec(thresholds.excellent_min, "g", lang),
-    )
+    bounds = {
+        name: fmt_spec(getattr(thresholds, name), "g", lang)
+        for name in _BAND_BOUNDS[category]
+    }
+    text = _t(f"concl.{code}", lang, label=label, value=fmt_spec(value, ".3g", lang), **bounds)
     conclusions.append(
         StatisticalConclusion(
             code=code,

@@ -123,6 +123,13 @@ class TestLookup:
         with pytest.raises(KeyError):
             t("study.err.column_missing", "en")
 
+    def test_unknown_parameter(self) -> None:
+        """A parameter the template does not use is an error, not silently dropped."""
+        with pytest.raises(TypeError):
+            t("concl.process_stable", "tr", extra=1)
+        with pytest.raises(TypeError):
+            t("study.err.column_missing", "en", name="A", nmae="A")
+
     @pytest.mark.parametrize("bad", ["de", "EN", "", None])
     def test_unknown_language(self, bad) -> None:
         with pytest.raises(ValueError):
@@ -154,7 +161,7 @@ class TestLookup:
             if not name.startswith("__") and isinstance(value, (str, list, dict, set))
         }
         # The only data the module holds: the default and the read-only catalogues.
-        assert state == {"DEFAULT_LANG", "_CATALOGS"}, state
+        assert state == {"DEFAULT_LANG", "_CATALOGS", "_FIELDS"}, state
         assert tuple(i18n._CATALOGS) == LANGS
 
 
@@ -177,8 +184,43 @@ class TestNumbers:
         assert fmt_spec(1234.5, ".2g", "tr") == "1,2e+03"
         assert fmt_spec(None, ".3g") == "n/a"
         assert fmt_spec(None, ".3g", "tr") == TR["term.na"]
-        assert fmt_spec(math.inf, ".3g", "tr") == "inf"
+        assert fmt_spec(math.inf, ".3g", "tr") == "+inf"
         assert fmt_spec(-math.inf, ".3g", "tr") == "-inf"
+
+
+class TestEdgeCases:
+    """One spelling per special value, the same in every formatter and language."""
+
+    @pytest.mark.parametrize("lang", LANGS)
+    def test_infinity_has_one_spelling(self, lang: str) -> None:
+        for fmt in (lambda x: fmt_spec(x, ".3g", lang), lambda x: fmt_num(x, 2, lang)):
+            assert fmt(math.inf) == "+inf"
+            assert fmt(-math.inf) == "-inf"
+        assert fmt_pct(math.inf, 0, lang) == ("%+inf" if lang == "tr" else "+inf%")
+
+    @pytest.mark.parametrize("lang", LANGS)
+    def test_nan_and_none(self, lang: str) -> None:
+        na = t("term.na", lang)
+        assert fmt_spec(math.nan, ".3g", lang) == "nan"
+        assert fmt_num(math.nan, 2, lang) == "nan"
+        assert fmt_spec(None, ".3g", lang) == na
+        assert fmt_num(None, 2, lang) == na
+        assert fmt_pct(None, 0, lang) == na
+
+    def test_no_negative_zero(self) -> None:
+        assert fmt_pct(-0.001, 0, "tr") == "%0"
+        assert fmt_pct(-0.001, 0) == "0%"
+        assert fmt_num(-0.0001, 2, "tr") == "0,00"
+        assert fmt_spec(-0.0001, ".2f") == "0.00"
+        assert fmt_spec(-0.0001, ".3g") == "-0.0001"   # a real negative keeps its sign
+        assert fmt_pct(-0.25, 0, "tr") == "%-25"
+
+    @pytest.mark.parametrize("spec", [",.2f", ",", ".0%", "%"])
+    def test_ambiguous_specs_are_refused(self, spec: str) -> None:
+        with pytest.raises(ValueError):
+            fmt_spec(1234.5, spec, "tr")
+        with pytest.raises(ValueError):
+            fmt_spec(1234.5, spec, "en")
 
     def test_fmt_pct(self) -> None:
         assert fmt_pct(0.15) == "15%"

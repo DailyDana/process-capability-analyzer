@@ -86,7 +86,14 @@ class CharacteristicSpec:
 
 @dataclass(frozen=True, slots=True)
 class StudyOptions:
-    """Settings shared by every characteristic of a study."""
+    """Settings shared by every characteristic of a study.
+
+    ``lang`` is the language of every text of the study (reasons, warnings,
+    interpretation) and is passed into each ``AnalysisRequest``. It is a
+    configuration value chosen by the caller, not user data: it must be one of
+    :data:`app.i18n.LANGS`, and :func:`run_study` raises ``ValueError`` for any
+    other value. This is the one input on which ``run_study`` raises.
+    """
 
     subgroup_size: int = 5
     rule_set: RuleSet = RuleSet.NELSON
@@ -469,7 +476,8 @@ def run_study(
     Data columns match specification names after ``str(...).strip()`` and NFC
     normalisation on both sides. ``ok`` is ``False`` only when there is no specification or no
     characteristic could be analysed; the per-characteristic results are filled
-    in either case.
+    in either case. Never raises for user data; raises ``ValueError`` only for
+    an unsupported ``options.lang`` (see :class:`StudyOptions`).
     """
     check_lang(options.lang)  # a programming error, refused before any work
     positions = _column_positions(frame)

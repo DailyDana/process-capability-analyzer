@@ -128,7 +128,8 @@ class AnalysisRequest:
     excluded: tuple[tuple[int, str], ...] = ()
     frozen_limits: Optional[FrozenLimits] = None
     # Language of every text in the outcome (errors, warnings, interpretation);
-    # see app.i18n. Numbers and codes do not depend on it.
+    # see app.i18n. Numbers and codes do not depend on it. Must be one of
+    # app.i18n.LANGS; run_analysis raises ValueError otherwise.
     lang: str = DEFAULT_LANG
 
 
@@ -268,6 +269,11 @@ def run_analysis(request: AnalysisRequest) -> AnalysisOutcome:
     Order is deliberate and matches the documented contract: control charts and
     the SPC rule engine run BEFORE capability, so the capability report can carry
     the stability verdict rather than being quoted in isolation.
+
+    Ordinary user errors come back as ``ok=False``. The one exception is
+    ``request.lang``: an unsupported language is a programming error (the
+    caller picks it from :data:`app.i18n.LANGS`) and raises ``ValueError``
+    before any work is done.
     """
     # An unknown language is a programming error, not a user error: refuse it
     # before any work instead of failing at whichever text comes first.
