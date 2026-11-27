@@ -188,31 +188,81 @@ class TestNumbers:
         assert fmt_spec(-math.inf, ".3g", "tr") == "-inf"
 
 
-class TestEdgeCases:
-    """One spelling per special value, the same in every formatter and language."""
+#: English output pinned to what the code printed before the catalogue
+#: (``format(x, spec)`` and f-strings, typed out here, not recomputed).
+#: Columns: ``.3g``, ``g``, ``.3f``, ``.0f``.
+OLD_ENGLISH_SPEC = [
+    (math.nan, ("nan", "nan", "nan", "nan")),
+    (math.inf, ("inf", "inf", "inf", "inf")),
+    (-math.inf, ("-inf", "-inf", "-inf", "-inf")),
+    (-0.0, ("-0", "-0", "-0.000", "-0")),
+    (-0.0001, ("-0.0001", "-0.0001", "-0.000", "-0")),
+    (0.0, ("0", "0", "0.000", "0")),
+    (1.33, ("1.33", "1.33", "1.330", "1")),
+    (-0.6512, ("-0.651", "-0.6512", "-0.651", "-1")),
+    (1234.5, ("1.23e+03", "1234.5", "1234.500", "1234")),
+]
+#: Columns: ``fmt_num(x, 0)``, ``fmt_num(x, 2)``, ``fmt_pct(x, 0)``.
+OLD_ENGLISH_NUM_PCT = [
+    (math.nan, "nan", "nan", "nan%"),
+    (math.inf, "inf", "inf", "inf%"),
+    (-math.inf, "-inf", "-inf", "-inf%"),
+    (-0.0, "-0", "-0.00", "-0%"),
+    (-0.0001, "-0", "-0.00", "-0%"),
+    (0.0, "0", "0.00", "0%"),
+    (1.33, "1", "1.33", "133%"),
+    (-0.6512, "-1", "-0.65", "-65%"),
+    (1234.5, "1234", "1234.50", "123450%"),
+]
 
-    @pytest.mark.parametrize("lang", LANGS)
-    def test_infinity_has_one_spelling(self, lang: str) -> None:
-        for fmt in (lambda x: fmt_spec(x, ".3g", lang), lambda x: fmt_num(x, 2, lang)):
+
+class TestEnglishIsTheOldOutput:
+    """English special values are spelled exactly as before the catalogue."""
+
+    @pytest.mark.parametrize("x,expected", OLD_ENGLISH_SPEC)
+    def test_fmt_spec(self, x: float, expected: tuple) -> None:
+        got = tuple(fmt_spec(x, spec) for spec in (".3g", "g", ".3f", ".0f"))
+        assert got == expected
+
+    @pytest.mark.parametrize("x,num0,num2,pct0", OLD_ENGLISH_NUM_PCT)
+    def test_fmt_num_and_pct(self, x: float, num0: str, num2: str, pct0: str) -> None:
+        assert (fmt_num(x, 0), fmt_num(x, 2), fmt_pct(x, 0)) == (num0, num2, pct0)
+
+    def test_none(self) -> None:
+        assert fmt_spec(None, ".3g") == "n/a"
+        with pytest.raises(TypeError):
+            fmt_num(None, 2)
+        with pytest.raises(TypeError):
+            fmt_pct(None, 0)
+
+    def test_engine_sentences_keep_their_signed_infinity(self) -> None:
+        from app.interpret.engine import _fmt
+
+        assert (_fmt(math.inf), _fmt(-math.inf), _fmt(None), _fmt(1.33)) == ("+inf", "-inf", "n/a", "1.33")
+        assert (_fmt(math.inf, "tr"), _fmt(None, "tr")) == ("+inf", TR["term.na"])
+
+
+class TestTurkishSpecialValues:
+    """Turkish has one spelling per special value in every formatter."""
+
+    def test_infinity(self) -> None:
+        for fmt in (lambda x: fmt_spec(x, ".3g", "tr"), lambda x: fmt_num(x, 2, "tr")):
             assert fmt(math.inf) == "+inf"
             assert fmt(-math.inf) == "-inf"
-        assert fmt_pct(math.inf, 0, lang) == ("%+inf" if lang == "tr" else "+inf%")
+        assert fmt_pct(math.inf, 0, "tr") == "%+inf"
+        assert fmt_pct(1e307, 0, "tr") == "%+inf"   # x * 100 overflows
 
-    @pytest.mark.parametrize("lang", LANGS)
-    def test_nan_and_none(self, lang: str) -> None:
-        na = t("term.na", lang)
-        assert fmt_spec(math.nan, ".3g", lang) == "nan"
-        assert fmt_num(math.nan, 2, lang) == "nan"
-        assert fmt_spec(None, ".3g", lang) == na
-        assert fmt_num(None, 2, lang) == na
-        assert fmt_pct(None, 0, lang) == na
+    def test_nan_and_none(self) -> None:
+        na = TR["term.na"]
+        assert fmt_spec(math.nan, ".3g", "tr") == "nan"
+        assert fmt_num(math.nan, 2, "tr") == "nan"
+        assert (fmt_spec(None, ".3g", "tr"), fmt_num(None, 2, "tr"), fmt_pct(None, 0, "tr")) == (na, na, na)
 
     def test_no_negative_zero(self) -> None:
         assert fmt_pct(-0.001, 0, "tr") == "%0"
-        assert fmt_pct(-0.001, 0) == "0%"
         assert fmt_num(-0.0001, 2, "tr") == "0,00"
-        assert fmt_spec(-0.0001, ".2f") == "0.00"
-        assert fmt_spec(-0.0001, ".3g") == "-0.0001"   # a real negative keeps its sign
+        assert fmt_spec(-0.0001, ".2f", "tr") == "0,00"
+        assert fmt_spec(-0.0001, ".3g", "tr") == "-0,0001"   # a real negative keeps its sign
         assert fmt_pct(-0.25, 0, "tr") == "%-25"
 
     @pytest.mark.parametrize("spec", [",.2f", ",", ".0%", "%"])
@@ -222,6 +272,8 @@ class TestEdgeCases:
         with pytest.raises(ValueError):
             fmt_spec(1234.5, spec, "en")
 
+
+class TestPercent:
     def test_fmt_pct(self) -> None:
         assert fmt_pct(0.15) == "15%"
         assert fmt_pct(0.15, 0, "tr") == "%15"
@@ -275,3 +327,67 @@ def test_index_values_sit_next_to_their_label(key: str, lang: str) -> None:
             assert re.search(_LEAD_IN[field][lang], lead), (key, lang, field, lead)
     if "lower" in fields and "upper" in fields:
         assert fields.index("lower") < fields.index("upper"), (key, lang)
+
+
+# ---------------------------------------------------------------------------
+# Placeholder order: the Turkish sentence keeps the English order unless the
+# Turkish word order needs another one, and then the order is written down.
+# ---------------------------------------------------------------------------
+#: Keys whose Turkish template orders the placeholders differently, with the order.
+TURKISH_ORDER = {
+    # "... (bağımsız, {n} ölçümlük bir seri için yaklaşık {conf} güven sınırı)"
+    "concl.autocorrelated_observations.positive": ("r1", "bound", "n", "conf"),
+    "concl.autocorrelated_observations.negative": ("r1", "bound", "n", "conf"),
+    # "ilk {first} ölçüm içindeki {k} ölçümden ... {n} ölçümün tümüne"
+    "analysis.warn.limits_baseline.reading": ("first", "k", "n"),
+    "analysis.warn.limits_baseline.subgroup": ("first", "k", "n"),
+}
+
+
+def _order(template: str) -> tuple[str, ...]:
+    out: list[str] = []
+    for _, field in _segments(template):
+        if field not in out:
+            out.append(field)
+    return tuple(out)
+
+
+@pytest.mark.parametrize("key", sorted(EN))
+def test_placeholder_order(key: str) -> None:
+    """``{first}`` and ``{k}`` (or ``{width}`` and ``{band}``) swapped would still format."""
+    expected = TURKISH_ORDER.get(key, _order(EN[key]))
+    assert _order(TR[key]) == expected, (key, _order(TR[key]), expected)
+
+
+def test_order_table_lists_only_real_differences() -> None:
+    for key, order in TURKISH_ORDER.items():
+        assert order != _order(EN[key]), key
+        assert set(order) == set(_order(EN[key])), key
+
+
+# ---------------------------------------------------------------------------
+# Embedded fragments mean what they should (glossary)
+# ---------------------------------------------------------------------------
+#: The Turkish fragments whose meaning a format check cannot see: a category
+#: or a side swapped for another would still be valid Turkish.
+EXPECTED_FRAGMENTS = {
+    "term.cat.inadequate": "yetersiz",
+    "term.cat.marginal": "sınırda",
+    "term.cat.capable": "yeterli",
+    "term.cat.excellent": "mükemmel",
+    "term.cat.undefined": "tanımsız",
+    "term.side.upper": "yalnız üst spesifikasyon limiti (USL) verilmiş",
+    "term.side.lower": "yalnız alt spesifikasyon limiti (LSL) verilmiş",
+    "term.headline_stab.stable": "Proses kararlı",
+    "term.headline_stab.not_assessed": "Proses kararlılığı değerlendirilmedi",
+}
+
+
+@pytest.mark.parametrize("key", sorted(EXPECTED_FRAGMENTS))
+def test_fragment_meaning(key: str) -> None:
+    assert TR[key] == EXPECTED_FRAGMENTS[key]
+
+
+def test_every_category_side_and_stability_fragment_is_pinned() -> None:
+    prefixes = ("term.cat.", "term.side.", "term.headline_stab.")
+    assert {k for k in TR if k.startswith(prefixes)} == set(EXPECTED_FRAGMENTS)

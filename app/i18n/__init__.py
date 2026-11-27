@@ -107,16 +107,14 @@ def _decimal(text: str, lang: str) -> str:
     return text.replace(".", ",") if lang == "tr" else text
 
 
-def _special(x: Optional[float], lang: str) -> Optional[str]:
-    """The one spelling of a value that is not an ordinary number, else ``None``.
+def _special_tr(x: Optional[float]) -> Optional[str]:
+    """Turkish: the one spelling of a value that is not an ordinary number, else ``None``.
 
-    ``None`` -> the catalogue's "n/a" (``term.na``); ``+inf`` / ``-inf`` with
-    an explicit sign (as the interpretation texts always wrote it); NaN ->
-    ``nan``. The same in every formatter and language.
+    ``None`` -> ``term.na``; ``+inf`` / ``-inf`` with an explicit sign; NaN ->
+    ``nan``.
     """
-    _catalog(lang)
     if x is None:
-        return t("term.na", lang)
+        return t("term.na", "tr")
     if isinf(x):
         return "+inf" if x > 0 else "-inf"
     if isnan(x):
@@ -125,20 +123,35 @@ def _special(x: Optional[float], lang: str) -> Optional[str]:
 
 
 def _no_negative_zero(text: str) -> str:
-    """``-0`` / ``-0.00`` (a tiny negative rounded away) without its sign."""
+    """``-0`` / ``-0,00`` (a tiny negative rounded away) without its sign."""
     if text.startswith("-") and not any(c in "123456789" for c in text):
         return text[1:]
     return text
+
+
+# English and Turkish differ on purpose for values that are not ordinary
+# numbers. English must print exactly what the code printed before the
+# catalogue (the golden rule of this package): Python's own ``format`` /
+# f-string result, ``n/a`` for a missing value in ``fmt_spec``, and a
+# ``TypeError`` for ``None`` in ``fmt_num`` / ``fmt_pct``. Turkish, which has no
+# old output to keep, uses one spelling everywhere (see ``_special_tr``) and
+# never shows a negative zero. Ordinary numbers are the same in both apart
+# from the decimal mark.
 
 
 def fmt_num(x: Optional[float], decimals: int, lang: str = DEFAULT_LANG) -> str:
     """``x`` with a fixed number of decimals and no thousands separator.
 
     ``fmt_num(1.33, 4) == "1.3300"``; ``fmt_num(1.33, 4, "tr") == "1,3300"``.
-    ``None``, infinities and NaN as in :func:`_special`; ``-0.00`` is written
-    ``0.00``. Raises ``ValueError`` for an unknown language.
+    English is exactly ``f"{x:.{decimals}f}"`` (``inf``, ``nan``, ``-0.00``;
+    ``None`` raises ``TypeError``). Turkish writes ``None`` as ``term.na``,
+    infinities as ``+inf`` / ``-inf``, NaN as ``nan`` and never ``-0,00``.
+    Raises ``ValueError`` for an unknown language.
     """
-    special = _special(x, lang)
+    _catalog(lang)
+    if lang == "en":
+        return f"{x:.{int(decimals)}f}"
+    special = _special_tr(x)
     if special is not None:
         return special
     return _decimal(_no_negative_zero(f"{x:.{int(decimals)}f}"), lang)
@@ -147,11 +160,11 @@ def fmt_num(x: Optional[float], decimals: int, lang: str = DEFAULT_LANG) -> str:
 def fmt_spec(x: Optional[float], spec: str, lang: str = DEFAULT_LANG) -> str:
     """``format(x, spec)`` with the language's decimal mark.
 
-    For an ordinary number the English result is exactly ``format(x, spec)``
-    (apart from a rounded-away negative zero, ``-0.00`` -> ``0.00``); in
-    Turkish the decimal point becomes a comma (``1.33`` -> ``1,33``,
-    ``1.2e+03`` -> ``1,2e+03``). ``None`` is the catalogue's "n/a";
-    infinities are ``+inf`` / ``-inf``; NaN is ``nan``.
+    English is exactly ``format(x, spec)`` (``inf``, ``-inf``, ``nan``,
+    ``-0.00`` as Python writes them), and ``None`` is ``n/a``. Turkish turns the
+    decimal point into a comma (``1.33`` -> ``1,33``, ``1.2e+03`` ->
+    ``1,2e+03``), writes ``None`` as ``term.na``, infinities as ``+inf`` /
+    ``-inf``, NaN as ``nan`` and never shows a negative zero.
 
     Raises ``ValueError`` for an unknown language and for a format spec with
     a thousands separator (``,``) or a percent type (``%``): the first is
@@ -163,7 +176,10 @@ def fmt_spec(x: Optional[float], spec: str, lang: str = DEFAULT_LANG) -> str:
             f"Format spec {spec!r} is not supported: no thousands separator, "
             "and use fmt_pct for percentages."
         )
-    special = _special(x, lang)
+    _catalog(lang)
+    if lang == "en":
+        return t("term.na", lang) if x is None else format(x, spec)
+    special = _special_tr(x)
     if special is not None:
         return special
     return _decimal(_no_negative_zero(format(x, spec)), lang)
@@ -172,17 +188,20 @@ def fmt_spec(x: Optional[float], spec: str, lang: str = DEFAULT_LANG) -> str:
 def fmt_pct(x: Optional[float], decimals: int = 0, lang: str = DEFAULT_LANG) -> str:
     """A FRACTION as a percentage: ``fmt_pct(0.15) == "15%"``, ``fmt_pct(0.15, 0, "tr") == "%15"``.
 
-    The number is ``x * 100`` with ``decimals`` decimals, the same arithmetic
-    as an ``f"{x * 100:.0f}%"`` expression; a rounded-away negative zero has
-    no sign (``%0``, not ``%-0``). ``None`` is "n/a" without a percent sign;
-    infinities and NaN take the sign (``+inf%`` / ``%+inf``). Raises
-    ``ValueError`` for an unknown language.
+    The number is ``x * 100`` with ``decimals`` decimals. English is exactly
+    ``f"{x * 100:.{decimals}f}%"`` (``None`` raises ``TypeError``). Turkish puts
+    the sign first (``%15``), writes ``None`` as ``term.na`` without a percent
+    sign, a non-finite result as ``%+inf`` / ``%-inf`` / ``%nan`` and never
+    ``%-0``. Raises ``ValueError`` for an unknown language.
     """
-    special = _special(x, lang)
-    if special is not None:
-        if x is None:
-            return special
-        number = special
-    else:
-        number = _decimal(_no_negative_zero(f"{x * 100:.{int(decimals)}f}"), lang)
-    return f"%{number}" if lang == "tr" else f"{number}%"
+    _catalog(lang)
+    if lang == "en":
+        return f"{x * 100:.{int(decimals)}f}%"
+    if x is None:
+        return t("term.na", "tr")
+    scaled = x * 100
+    special = _special_tr(scaled)
+    number = special if special is not None else _decimal(
+        _no_negative_zero(f"{scaled:.{int(decimals)}f}"), lang
+    )
+    return f"%{number}"

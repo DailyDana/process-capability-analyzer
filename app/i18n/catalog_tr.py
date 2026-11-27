@@ -22,7 +22,7 @@ _BANDS = {
     ),
     "marginal": (
         "{label} = {value}; değer [{marginal_min}; {capable_min}) aralığında, "
-        "\"sınırda\" kategorisinde: ancak yeterli, güvenlik payı az." + _BAND_NOTE
+        "\"sınırda\" kategorisinde: güçlükle yeterli, güvenlik payı az." + _BAND_NOTE
     ),
     "capable": (
         "{label} = {value}; değer [{capable_min}; {excellent_min}) aralığında, "
@@ -179,7 +179,7 @@ CATALOG: dict[str, str] = {
         "güven sınırı). Ardışık ölçümler "
         "birbirine benziyor; bu yüzden hareketli aralık proses yayılımını olduğundan küçük "
         "gösteriyor: I-MR limitleri olması gerekenden dar ve kontrol dışı sinyaller yanlış "
-        "alarm olabilir. Aynı kısa dönem (alt grup içi) sigmayı kullanan Cp/Cpk olduğundan "
+        "alarm olabilir. Aynı alt grup içi (kısa dönem) sigmayı kullanan Cp/Cpk olduğundan "
         "yüksek çıkıyor."
     ),
     "concl.autocorrelated_observations.negative": (
@@ -205,7 +205,7 @@ CATALOG: dict[str, str] = {
         "ölçümlerin yuvarlanmadığı ya da yinelenmediği teyit edilmelidir."
     ),
     "rec.rec_collect_ordered_data": (
-        "Cp/Cpk ve kararlılık değerlendirmesi elde etmek için ölçümler üretim/zaman sırasında ve "
+        "Cp/Cpk değerlerini hesaplayabilmek ve kararlılığı değerlendirebilmek için ölçümler üretim/zaman sırasında ve "
         "rasyonel alt gruplarla toplanmalı (ya da sıranın böyle olduğu teyit edilmeli); "
         "böylece alt grup içi değişkenlik yalnız olağan nedenleri yansıtır."
     ),

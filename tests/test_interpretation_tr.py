@@ -116,8 +116,12 @@ ENGLISH_FRAGMENTS = {EN[k] for k in EN if k.startswith("term.") and EN[k] != TR[
 
 
 def signed_numbers(text: str) -> list[str]:
-    """The numbers of a text in order, with their sign, decimal comma read as a point."""
-    return [m.replace(",", ".") for m in _SIGNED.findall(text)]
+    """The numbers of a text in order, with their sign, decimal comma read as a point.
+
+    ``+inf`` and ``inf`` are the same number (English keeps Python's ``inf`` in
+    some sentences, Turkish always writes the sign).
+    """
+    return [m.replace(",", ".").replace("+inf", "inf") for m in _SIGNED.findall(text)]
 
 
 def assert_same_bindings(en_text: str, tr_text: str) -> None:
@@ -175,7 +179,21 @@ def _negative_index() -> AnalysisRequest:
     return AnalysisRequest(values=(12.0,) * 40, chart_kind=ChartKind.XBAR_R, subgroup_size=5, spec=spec)
 
 
+def _overflowing(chart: ChartKind, **spec) -> Callable[[], AnalysisRequest]:
+    """A stable series and a limit so far away that Cpk overflows to +inf (sigma > 0)."""
+    def make() -> AnalysisRequest:
+        values = tuple(round(float(v), 4) for v in np.random.RandomState(6).normal(10.0, 0.1, 60))
+        return AnalysisRequest(
+            values=values, chart_kind=chart, subgroup_size=1 if chart is ChartKind.IMR else 5,
+            spec=make_spec(**spec)[0],
+        )
+    return make
+
+
 EXTRA: dict[str, Callable[[], AnalysisRequest]] = {
+    "overflow_usl_imr": _overflowing(ChartKind.IMR, usl=1e308, lsl=None),
+    "overflow_lsl_xbar": _overflowing(ChartKind.XBAR_R, usl=None, lsl=-1e308),
+    "overflow_both_xbar": _overflowing(ChartKind.XBAR_R, usl=1e308, lsl=-1e308),
     "baseline_excluded": _with(
         "pistonrings", excluded=((3, "T-12"), (7, "  ")),
     ),
@@ -326,6 +344,36 @@ class TestTurkishTexts:
 
 #: Sentences no scenario reaches through ``run_analysis`` (covered elsewhere).
 NOT_REACHED_BY_SCENARIOS: set[str] = set()
+
+
+class TestFragmentChoice:
+    """The engine picks the right fragment: the USL-only case names the upper side."""
+
+    @pytest.mark.parametrize("name,side", [("one_sided_spec", "upper"), ("one_sided_lsl", "lower")])
+    def test_side(self, runs, name: str, side: str) -> None:
+        other = "lower" if side == "upper" else "upper"
+        for lang, outcome, catalog in (("en", runs[name][1], EN), ("tr", runs[name][2], TR)):
+            text = next(c.text for c in outcome.interpretation.conclusions if c.code == "one_sided_spec")
+            assert catalog[f"term.side.{side}"] in text, (lang, text)
+            assert catalog[f"term.side.{other}"] not in text, (lang, text)
+
+    @pytest.mark.parametrize("name,category", [
+        ("process_stable", "excellent"), ("one_sided_lsl", "capable"),
+        ("off_center", "inadequate"), ("within_capability_not_assessed", None),
+    ])
+    def test_headline_category(self, runs, name: str, category) -> None:
+        tr = runs[name][2].interpretation.headline
+        for cat in ("inadequate", "marginal", "capable", "excellent", "undefined"):
+            assert (f"({TR['term.cat.' + cat]})" in tr) == (cat == category), (cat, tr)
+
+
+class TestOverflowingIndex:
+    """Cpk = +inf without zero variation: English keeps its old ``inf`` in the headline."""
+
+    def test_headline(self, runs) -> None:
+        _, en, tr = runs["overflow_usl_imr"]
+        assert en.interpretation.headline == "Process stable; Cpk = inf (excellent) on the evaluated data."
+        assert tr.interpretation.headline == "Proses kararlı; değerlendirilen verilerde Cpk = +inf (mükemmel)."
 
 
 class TestPhaseDescription:

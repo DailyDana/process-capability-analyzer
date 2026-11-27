@@ -45,7 +45,14 @@ __all__ = ["interpret", "interpret_capability_report"]
 
 
 def _fmt(x: Optional[float], lang: str = DEFAULT_LANG) -> str:
-    """Format a number for conclusion text without losing meaning (``+inf`` keeps its sign)."""
+    """Format a number for conclusion text without losing meaning.
+
+    Infinities are ``+inf`` / ``-inf`` here, as the engine always wrote them in
+    these sentences (``fmt_spec`` keeps Python's ``inf`` for English, which the
+    headline and band sentences used).
+    """
+    if x is not None and isinf(x):
+        return "+inf" if x > 0 else "-inf"
     return fmt_spec(x, ".3g", lang)
 
 
