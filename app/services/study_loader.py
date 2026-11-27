@@ -166,6 +166,7 @@ _UNIT_WORDS = frozenset(word.casefold() for word in (
     "hrc", "hrb", "hra", "hb", "hbw", "hv", "hk", "shore",
     "ra", "rz", "rq", "rt", "rmax",
     "%", "‰", "ppm", "l", "ml", "cc",
+    "adet", "ad", "pcs", "pc",   # counts (decision K2)
 ))
 _UNIT_SPLIT = re.compile(r"[\s/·⋅*.\-]+")
 _UNIT_EXPONENT = "²³¹⁰⁴⁵⁶⁷⁸⁹⁻0123456789^"
@@ -680,6 +681,10 @@ def _is_reading(value: Any) -> bool:
     return isinstance(value, numbers.Real) and not isinstance(value, bool) and not _is_blank(value)
 
 
+#: Cells that label a unit row instead of giving a unit (decision K2), folded.
+_UNIT_ROW_LABELS = frozenset(("birim", "birimi", "unit", "units"))
+
+
 def _take_unit_row(
     frame: pd.DataFrame, label: str
 ) -> tuple[pd.DataFrame, dict[str, str], list[str]]:
@@ -710,7 +715,9 @@ def _take_unit_row(
                 return _is_reading(value)
         return False
 
-    if not all(_is_unit_text(v) and next_is_reading(j) for j, v in filled):
+    # A cell that only labels the row ("Birim | mm") is not a unit of its column (K2).
+    labelled = [(j, v) for j, v in filled if _fold(v) not in _UNIT_ROW_LABELS]
+    if not labelled or not all(_is_unit_text(v) and next_is_reading(j) for j, v in labelled):
         example = str(filled[0][1]).strip()
         if len(example) > 40:
             example = example[:40] + "…"
@@ -733,10 +740,10 @@ def _take_unit_row(
     body.attrs = dict(frame.attrs)
     if isinstance(numbers_, list):
         body.attrs["row_numbers"] = numbers_[1:]
-    units = {_name_key(frame.columns[j]): _unit_text(v) for j, v in filled}
-    shown = ", ".join(f"'{frame.columns[j]}': {_unit_text(v)}" for j, v in filled[:5])
-    if len(filled) > 5:
-        shown += f" and {len(filled) - 5} more"
+    units = {_name_key(frame.columns[j]): _unit_text(v) for j, v in labelled}
+    shown = ", ".join(f"'{frame.columns[j]}': {_unit_text(v)}" for j, v in labelled[:5])
+    if len(labelled) > 5:
+        shown += f" and {len(labelled) - 5} more"
     return body, units, [
         f"Row {physical} of {label} was read as a unit row ({shown}), not as measurements; "
         "the subgroups start at the row after it."

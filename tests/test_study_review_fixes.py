@@ -738,3 +738,34 @@ class TestUnitNotesPerColumn:
         from app.services.study_loader import _row_ranges
         assert _row_ranges([2, 3, 4, 7, 9, 10]) == "2-4, 7, 9-10"
         assert _row_ranges([5]) == "5"
+
+
+class TestUnitRowLabelAndCount:
+    """K2: a 'Birim' label cell is skipped; 'adet' and 'pcs' are units."""
+
+    def _study(self, second_row: list):
+        data = _shifted_subgroups()
+        rows = [["Parça No", "Çap"], second_row] + [[i + 1, float(v)] for i, v in enumerate(data)]
+        specs = [["characteristic", "lsl", "usl", "subgroup_size"], ["Çap", 9.9, 10.1, 5]]
+        si = load_study(_xlsx({"Data": rows, "Specs": specs}), "u.xlsx")
+        return si, run_study(si.frame, si.specs).results[0]
+
+    @pytest.mark.parametrize("label", ["Birim", "BİRİM", "unit", "Units"])
+    def test_label_cell_is_skipped(self, label):
+        si, r = self._study([label, "mm"])
+        assert len(si.frame) == _K * _N and si.specs[0].unit == "mm"
+        assert r.outcome.capability.capability.cp == pytest.approx(
+            _cp_of_true_subgroups(_shifted_subgroups()), rel=1e-9)
+        assert any("unit row" in w for w in si.warnings)
+
+    @pytest.mark.parametrize("count", ["adet", "ad", "pcs", "pc"])
+    def test_count_units(self, count):
+        si, r = self._study([count, "mm"])
+        assert len(si.frame) == _K * _N
+        assert r.outcome.capability.capability.cp == pytest.approx(
+            _cp_of_true_subgroups(_shifted_subgroups()), rel=1e-9)
+
+    def test_only_a_label_is_not_a_unit_row(self):
+        si, _ = self._study(["Birim", None])
+        assert len(si.frame) == _K * _N + 1
+        assert any("shifted" in w for w in si.warnings)
