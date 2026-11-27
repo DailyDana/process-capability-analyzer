@@ -755,6 +755,17 @@ CATALOG: dict[str, str] = {
         "Eight or more consecutive points lie outside 1 sigma on both sides of the "
         "center line with none in Zone C, suggesting a mixture of two distributions."
     ),
+    # A rule violation's row, rebuilt from its fields (other languages; English
+    # shows the rule layer's own explanation)
+    "rule.row.beyond_upper": (
+        "{chart}: point {pos} ({value}) lies above the UCL ({limit}); a single point "
+        "beyond a control limit indicates a special cause."
+    ),
+    "rule.row.beyond_lower": (
+        "{chart}: point {pos} ({value}) lies below the LCL ({limit}); a single point "
+        "beyond a control limit indicates a special cause."
+    ),
+    "rule.row.other": "{chart}: {text} Points involved: {n}.",
     # Control-chart texts (app.charts), by ChartType value
     "chart.title.xbar_r": "X-bar chart (X-bar / R)",
     "chart.title.xbar_s": "X-bar chart (X-bar / S)",

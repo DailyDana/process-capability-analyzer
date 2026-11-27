@@ -96,11 +96,10 @@ CATALOG: dict[str, str] = {
     ),
     "concl.zero_variation": (
         "Gözlenen değişkenlik sıfır; bu yüzden yeterlilik indeksleri matematiksel olarak "
-        "+inf çıkıyor. Sıfır yayılım, gerçekten değişkenliksiz bir prosese değil, neredeyse "
-        "her zaman yetersiz ölçüm çözünürlüğüne ya da bir veri girişi sorununa işaret eder. "
-        "Ayrıca 15 ya da daha fazla noktalık düz bir seri N7 kontrol kuralını da tetikler "
-        "(art arda 15 nokta 1 sigma içinde): sıfır değişkenlikli veride bu sinyal, prosesin "
-        "kendisinde özel neden aranmasını gerektiren sıradan bir proses seviye değişimini DEĞİL, "
+        "+inf çıkıyor. Sıfır yayılım, değişkenliksiz bir prosese değil, neredeyse her zaman "
+        "yetersiz ölçüm çözünürlüğüne ya da bir veri girişi sorununa işaret eder. 15 ya da "
+        "daha fazla noktalık düz bir seri N7 kuralını da tetikler (art arda 15 nokta 1 sigma "
+        "içinde): bu sinyal, özel neden aranmasını gerektiren bir proses kaymasını DEĞİL, "
         "tabakalaşmayı / yetersiz ölçüm cihazı çözünürlüğünü gösterir."
     ),
     "concl.one_sided_spec": (
@@ -479,7 +478,7 @@ CATALOG: dict[str, str] = {
         "değil</b>, mühendislik değerlendirmesidir; her biri kendisini tetikleyen tespiti "
         "belirtir."
     ),
-    "pdf.rec.none": "Belirli bir işlem gerekmiyor.",
+    "pdf.rec.none": "Belirli bir işlem önerilmiyor.",
     "pdf.rec.code": "Kod",
     "pdf.rec.trigger": "Tetikleyen",
     "pdf.rec.severity": "Önem",
@@ -531,7 +530,8 @@ CATALOG: dict[str, str] = {
     "pdf.calc.intro": (
         "Raporlanan her indeks: formülü, girdileri yerine konmuş hâli ve kaynağı. Sayılar "
         "{digits} anlamlı basamakla gösterilmiştir; sonuçlar tam duyarlıkla hesaplanır. "
-        "Hesap adımları İngilizce gösterilmiştir."
+        "Hesap adımları İngilizce gösterilmiştir; bu ekte ondalık ayırıcı noktadır ve "
+        "binlik ayırıcı kullanılmaz."
     ),
     "pdf.calc.quantity": "Büyüklük",
     "pdf.calc.formula": "Formül",
@@ -641,7 +641,7 @@ CATALOG: dict[str, str] = {
     "topic.capability": "yeterlilik",
     "topic.performance": "performans",
     "topic.centering": "merkezleme",
-    "topic.within_vs_overall": "dönemler arası",
+    "topic.within_vs_overall": "Cpk ile Ppk",
     "topic.spec_margin": "tolerans payı",
     "topic.one_sided_spec": "tek taraflı",
     "topic.sample_size": "örneklem",
@@ -695,9 +695,9 @@ CATALOG: dict[str, str] = {
     "rule.N6.text": (
         "Art arda 5 noktadan 4'ü merkez çizgisinin aynı tarafında, 1 sigma dışında."
     ),
-    "rule.N7.name": "Art arda 15 nokta merkez çizgisinin 1 sigma yakınında",
+    "rule.N7.name": "Art arda 15 nokta merkez çizgisine göre 1 sigma içinde",
     "rule.N7.text": (
-        "Art arda 15 ya da daha fazla nokta merkez çizgisinin 1 sigma yakınında; bu "
+        "Art arda 15 ya da daha fazla nokta merkez çizgisine göre 1 sigma içinde; bu "
         "tabakalaşmaya ya da fazla geniş kontrol limitlerine işaret eder."
     ),
     "rule.N8.name": "Art arda 8 nokta, hiçbiri 1 sigma içinde değil",
@@ -706,6 +706,16 @@ CATALOG: dict[str, str] = {
         "dışında ve hiçbiri C bölgesinde değil; bu karma bir dağılıma (iki dağılımın "
         "karışımına) işaret eder."
     ),
+    # Kural ihlali satırı, ihlalin alanlarından kurulur
+    "rule.row.beyond_upper": (
+        "{chart}: {pos} numaralı nokta ({value}) UCL değerinin ({limit}) üstünde; kontrol "
+        "limiti dışındaki tek bir nokta bile özel bir nedene işaret eder."
+    ),
+    "rule.row.beyond_lower": (
+        "{chart}: {pos} numaralı nokta ({value}) LCL değerinin ({limit}) altında; kontrol "
+        "limiti dışındaki tek bir nokta bile özel bir nedene işaret eder."
+    ),
+    "rule.row.other": "{chart}: {text} İhlale giren nokta sayısı: {n}.",
     # Kontrol grafiği metinleri (app.charts), ChartType değerine göre
     "chart.title.xbar_r": "X̄ grafiği (X̄-R)",
     "chart.title.xbar_s": "X̄ grafiği (X̄-S)",
@@ -773,12 +783,12 @@ CATALOG: dict[str, str] = {
     "warn.detail.rules": "kurallar: {rules}",
     # Yeterlilik katmanının kodsuz serbest metinleri (app.capability)
     "src.ci.small_sample": (
-        "Küçük örneklem (N={n} < 30): bu asimptotik aralık yalnız kaba bir yaklaşıktır ve "
+        "Küçük örneklem (N={n} < 30): bu asimptotik aralık yalnız kaba bir yaklaşımdır ve "
         "olması gerekenden dar olabilir."
     ),
     "src.ci.within_dof": (
         "Cpk alt grup içi bir sigma tahmincisi kullandığından etkin serbestlik derecesi "
-        "N-1'den farklıdır; bu aralık yalnız birinci dereceden bir yaklaşıktır."
+        "N-1'den farklıdır; bu aralık yalnız birinci dereceden bir yaklaşımdır."
     ),
     "src.ci.non_normal": (
         "Bu veriler için normallik reddedildi; normal dağılım teorisine dayanan aralık "

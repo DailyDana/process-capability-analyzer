@@ -34,7 +34,7 @@ from app.charts import render as chart_render
 from app.cli import EXIT_PARTIAL, main
 from app.data.models import DataRegime
 from app.data.validation import clean_numeric_detailed
-from app.i18n import catalog_en, has_key, t
+from app.i18n import catalog_en, catalog_tr, has_key, t
 from app.i18n.source_text import SOURCE_KEYS, localize_source_text, match_english
 from app.interpret.models import ConclusionTopic, Severity
 from app.reporting import pdf_report, study_pdf
@@ -209,7 +209,7 @@ class TestSingleReport:
         lines = stories[("pistonrings", "tr")]
         start = lines.index(t("pdf.calc.h", "tr"))
         assert lines[start + 1] == t("pdf.calc.intro", "tr", digits=6)
-        assert lines[start + 1].endswith("İngilizce gösterilmiştir.")   # the brief's note
+        assert "Hesap adımları İngilizce gösterilmiştir" in lines[start + 1]   # the brief's note
 
 
 # ---------------------------------------------------------------------------
@@ -364,6 +364,66 @@ class TestSourceTexts:
 # ---------------------------------------------------------------------------
 # Catalogue coverage of the lower layers' codes
 # ---------------------------------------------------------------------------
+class TestFix1:
+    """Review round 1 of Task 8 (degisiklikler.md, "T8 (inceleme kararları)" 1-4)."""
+
+    @staticmethod
+    def _violation_rows(lines):
+        return [ln for ln in lines if re.match(r"^(N[1-8]|WE[1-4]) \| ", ln)]
+
+    def test_turkish_rule_rows_carry_value_limit_and_chart(self, stories) -> None:
+        tr = self._violation_rows(stories[("process_unstable", "tr")])
+        en = self._violation_rows(stories[("process_unstable", "en")])
+        assert len(tr) == len(en) == 2
+        assert tr[0] != tr[1]                       # the X-bar and the R row are told apart
+        request, _ = scenario("process_unstable")
+        models = run_analysis(request).chart_models
+        for row, model in zip(tr, (models.location, models.dispersion)):
+            explanation = row.split(" | ")[5]
+            assert explanation.startswith(t(f"chart.title.{model.chart_type.value}", "tr"))
+            point = next(p for p in model.points if p.beyond_limits)
+            assert format(point.value, ".6g").replace(".", ",") in explanation
+            assert format(model.ucl, ".6g").replace(".", ",") in explanation
+
+    def test_english_rule_rows_are_the_rule_layers(self, stories) -> None:
+        request, _ = scenario("process_unstable")
+        outcome = run_analysis(request)
+        texts = [row.split(" | ")[5] for row in self._violation_rows(stories[("process_unstable", "en")])]
+        expected = [v.explanation for ev in (outcome.location_eval, outcome.dispersion_eval)
+                    for v in ev.violations]
+        assert texts == expected
+
+    def test_turkish_rows_of_other_rules_name_the_chart(self) -> None:
+        lines = _story("long_term_drift", "tr")
+        rows = self._violation_rows(lines)
+        assert rows
+        titles = tuple(t(f"chart.title.{k}", "tr") for k in ("xbar_r", "r"))
+        assert all(row.split(" | ")[5].startswith(titles) for row in rows)
+
+    @pytest.mark.parametrize("key", sorted(k for k in catalog_en.CATALOG
+                                          if k.split(".")[0] in ("concl", "rec", "headline", "warn",
+                                                                 "src", "analysis", "rule", "study")))
+    def test_turkish_texts_fit_a_table_cell(self, key: str) -> None:
+        """Every Turkish text that can land in a table cell stays under the clipping limit,
+        with typical values in its placeholders."""
+        template = catalog_tr.CATALOG[key]
+        fields = {f for _, f, _, _ in string.Formatter().parse(template) if f}
+        text = t(key, "tr", **{f: "12,345" for f in fields})
+        assert len(text) < pdf_report.CELL_TEXT_LIMIT, (key, len(text))
+
+    def test_calculations_note_names_the_decimal_point(self) -> None:
+        intro = t("pdf.calc.intro", "tr", digits=6)
+        assert "ondalık ayırıcı noktadır" in intro
+
+    def test_wording(self) -> None:
+        assert "gerekmiyor" not in t("pdf.rec.none", "tr")
+        for part in ("name", "text"):
+            assert "1 sigma içinde" in t(f"rule.N7.{part}", "tr")
+        assert t("topic.within_vs_overall", "tr") != "dönemler arası"
+        assert "yaklaşıktır" not in t("src.ci.small_sample", "tr", n="12")
+        assert "yaklaşıktır" not in t("src.ci.within_dof", "tr")
+
+
 class TestCodesHaveTexts:
     def test_every_rule_has_a_name_and_a_definition(self) -> None:
         for rule in (*WESTERN_ELECTRIC_RULES, *NELSON_RULES):

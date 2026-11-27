@@ -558,6 +558,40 @@ def _chart_for_lang(model: ChartModel, lang: str) -> tuple[ChartModel, Optional[
     return localized, labels
 
 
+#: Rules that flag a single point beyond a control limit.
+_BEYOND_RULES = ("WE1", "N1")
+
+
+def _violation_text(violation, chart_models: Optional[ChartPairModel], lang: str) -> str:
+    """The explanation of a rule violation in ``lang``, from its structured fields.
+
+    The chart it belongs to (by the chart models' own violations), and for a
+    point beyond a control limit its position, value and the limit it crosses
+    (numbers as the rule layer writes them, ``.6g``, with the language's
+    decimal mark); for the other rules the rule's fixed definition and the
+    number of points. Without the chart models: the fixed definition only.
+    """
+    definition = t(f"rule.{violation.rule_id}.text", lang)
+    model = None
+    if chart_models is not None:
+        for candidate in (chart_models.location, chart_models.dispersion):
+            if any(v is violation for v in candidate.violations) or violation in candidate.violations:
+                model = candidate
+                break
+    if model is None:
+        return definition
+    chart = t(f"chart.title.{model.chart_type.value}", lang)
+    if violation.rule_id in _BEYOND_RULES and len(violation.indices) == 1:
+        point = next((p for p in model.points if p.original_index == violation.indices[0]), None)
+        upper = getattr(violation.direction, "value", violation.direction) == "upper"
+        if point is not None:
+            return t("rule.row.beyond_upper" if upper else "rule.row.beyond_lower", lang,
+                     chart=chart, pos=point.original_index,
+                     value=fmt_spec(point.value, ".6g", lang),
+                     limit=fmt_spec(model.ucl if upper else model.lcl, ".6g", lang))
+    return t("rule.row.other", lang, chart=chart, text=definition, n=len(violation.indices))
+
+
 def _spc(story: list, bundle: AnalysisBundle,
          chart_models: Optional[ChartPairModel], lang: str = DEFAULT_LANG) -> None:
     story.append(_p(t("pdf.spc.h", lang), _U_H1))
@@ -615,11 +649,11 @@ def _spc(story: list, bundle: AnalysisBundle,
         english = lang == DEFAULT_LANG
         for v in bundle.violations:
             # English shows the rule layer's own texts; another language the
-            # rule's name and fixed definition by rule ID (the affected
-            # observations are in their own column).
+            # rule's name by rule ID and an explanation rebuilt from the
+            # violation and its chart (see _violation_text).
             known = has_key(f"rule.{v.rule_id}.name")
             name = v.rule_name if english or not known else t(f"rule.{v.rule_id}.name", lang)
-            text = v.explanation if english or not known else t(f"rule.{v.rule_id}.text", lang)
+            text = v.explanation if english or not known else _violation_text(v, chart_models, lang)
             data.append([
                 cell_text(v.rule_id, lang=lang),
                 _p(para_text(name, CELL_TEXT_LIMIT, lang=lang), _U_CELL),
