@@ -39,27 +39,29 @@ from app.interpret.models import (
     StatisticalConclusion,
 )
 from app.interpret.thresholds import CapabilityCategory, InterpretationThresholds
+from app.i18n import DEFAULT_LANG, fmt_pct, fmt_spec, t as _t
 
 __all__ = ["interpret", "interpret_capability_report"]
 
 
-def _fmt(x: Optional[float]) -> str:
+def _fmt(x: Optional[float], lang: str = DEFAULT_LANG) -> str:
     """Format a number for conclusion text without losing meaning."""
-    if x is None:
-        return "n/a"
-    if isinf(x):
+    if x is not None and isinf(x):
         return "+inf" if x > 0 else "-inf"
-    return f"{x:.3g}"
+    return fmt_spec(x, ".3g", lang)
 
 
 def interpret_capability_report(
     report: CapabilityReport,
     *,
     thresholds: InterpretationThresholds = InterpretationThresholds(),
+    lang: str = DEFAULT_LANG,
 ) -> InterpretationReport:
     """Interpret a :class:`CapabilityReport` into structured conclusions/advice.
 
     The rules and their thresholds are documented in ``docs/FORMULAS.md`` §M5.
+    ``lang`` selects the language of the texts (see :mod:`app.i18n`); codes,
+    topics, severities and evidence do not depend on it.
     """
     conclusions: list[StatisticalConclusion] = []
     recommendations: list[EngineeringRecommendation] = []
@@ -81,28 +83,19 @@ def interpret_capability_report(
                 code="stability_not_assessed",
                 topic=ConclusionTopic.STABILITY,
                 severity=Severity.NOTICE,
-                text=(
-                    "Process stability has not been assessed (no SPC control-rule "
-                    "evaluation was supplied). Capability indices assume a stable "
-                    "process, so their predictive validity is unconfirmed."
-                ),
+                text=_t("concl.stability_not_assessed", lang),
             )
         )
     elif unstable:
-        rule_ids = ", ".join(report.stability.triggered_rule_ids) or "one or more rules"
+        rule_ids = ", ".join(report.stability.triggered_rule_ids) or _t(
+            "term.one_or_more_rules", lang
+        )
         conclusions.append(
             StatisticalConclusion(
                 code="process_unstable",
                 topic=ConclusionTopic.STABILITY,
                 severity=Severity.CRITICAL,
-                text=(
-                    f"The process is statistically UNSTABLE: SPC control rules "
-                    f"({rule_ids}) detected out-of-control signals. Capability and "
-                    "performance indices must NOT be interpreted as reliable "
-                    "evidence of future process performance while the process is "
-                    "out of control. The numeric indices are retained below but "
-                    "are not trustworthy until the process is stabilized."
-                ),
+                text=_t("concl.process_unstable", lang, rule_ids=rule_ids),
                 evidence={
                     "triggered_rule_ids": list(report.stability.triggered_rule_ids),
                     "n_violations": report.stability.n_violations,
@@ -114,12 +107,7 @@ def interpret_capability_report(
                 code="rec_investigate_stability",
                 category=RecommendationCategory.INVESTIGATE_STABILITY,
                 severity=Severity.CRITICAL,
-                text=(
-                    "Investigate and eliminate the assignable (special) causes "
-                    "behind the SPC signals before optimizing or quoting "
-                    "capability. Stabilize the process first, then re-assess "
-                    "capability on in-control data."
-                ),
+                text=_t("rec.rec_investigate_stability", lang),
                 trigger_code="process_unstable",
             )
         )
@@ -129,11 +117,7 @@ def interpret_capability_report(
                 code="process_stable",
                 topic=ConclusionTopic.STABILITY,
                 severity=Severity.INFO,
-                text=(
-                    "The process shows no SPC control-rule violations on the "
-                    "evaluated chart(s); it is statistically stable, so capability "
-                    "indices can be interpreted as evidence of process behaviour."
-                ),
+                text=_t("concl.process_stable", lang),
             )
         )
 
@@ -146,18 +130,7 @@ def interpret_capability_report(
                 code="zero_variation",
                 topic=ConclusionTopic.ZERO_VARIATION,
                 severity=Severity.WARNING,
-                text=(
-                    "Observed variation is zero, so capability indices are "
-                    "mathematically +inf. Zero spread almost always indicates "
-                    "insufficient measurement resolution or a data-entry issue "
-                    "rather than a genuinely variation-free process. Note that "
-                    "a flat series of 15 or more points also triggers control "
-                    "rule N7 (15 consecutive points within 1 sigma): on "
-                    "zero-variation data that signal means stratification / "
-                    "inadequate gauge resolution, NOT an ordinary process shift "
-                    "requiring a hunt for an assignable cause in the process "
-                    "itself."
-                ),
+                text=_t("concl.zero_variation", lang),
                 evidence={
                     "sigma_within": report.sigma_within,
                     "sigma_overall": report.sigma_overall,
@@ -169,29 +142,20 @@ def interpret_capability_report(
                 code="rec_verify_gauge",
                 category=RecommendationCategory.VERIFY_GAUGE,
                 severity=Severity.WARNING,
-                text=(
-                    "Verify the gauge resolution and the raw measurement records: "
-                    "confirm the readings are not rounded or duplicated before "
-                    "trusting any capability index computed from zero variation."
-                ),
+                text=_t("rec.rec_verify_gauge", lang),
                 trigger_code="zero_variation",
             )
         )
 
     # -- 3. ONE-SIDED SPEC note -------------------------------------------------
     if not two_sided:
-        which = "upper (USL only)" if spec.usl is not None else "lower (LSL only)"
+        which = _t("term.side.upper" if spec.usl is not None else "term.side.lower", lang)
         conclusions.append(
             StatisticalConclusion(
                 code="one_sided_spec",
                 topic=ConclusionTopic.ONE_SIDED_SPEC,
                 severity=Severity.INFO,
-                text=(
-                    f"The characteristic has a one-sided {which} specification. "
-                    "Cp and Pp (which require both limits) are undefined and are "
-                    "not reported; capability is expressed by the single-sided "
-                    "index (Cpk = Cpu or Cpl as applicable)."
-                ),
+                text=_t("concl.one_sided_spec", lang, which=which),
             )
         )
 
@@ -201,7 +165,7 @@ def interpret_capability_report(
     if cap is not None and cpk is not None:
         _emit_index_band(
             conclusions, topic=ConclusionTopic.CAPABILITY, label="Cpk", value=cpk,
-            category=cpk_cat, thresholds=t, zero_variation=zero_within,
+            category=cpk_cat, thresholds=t, zero_variation=zero_within, lang=lang,
         )
     elif cap is None:
         # No within-subgroup sigma was supplied (e.g. unordered data with no
@@ -212,15 +176,7 @@ def interpret_capability_report(
                 code="within_capability_not_assessed",
                 topic=ConclusionTopic.CAPABILITY,
                 severity=Severity.NOTICE,
-                text=(
-                    "Within-subgroup capability (Cp/Cpk) was NOT assessed: no "
-                    "valid within-subgroup variation estimate was available, "
-                    "which is the case when the measurements are not in "
-                    "production/time order and rational subgrouping cannot be "
-                    "assumed. Only overall performance (Pp/Ppk) is reported "
-                    "below; no statement about short-term process capability "
-                    "can be made from these data."
-                ),
+                text=_t("concl.within_capability_not_assessed", lang),
             )
         )
         recommendations.append(
@@ -228,12 +184,7 @@ def interpret_capability_report(
                 code="rec_collect_ordered_data",
                 category=RecommendationCategory.COLLECT_MORE_DATA,
                 severity=Severity.NOTICE,
-                text=(
-                    "To obtain Cp/Cpk and a stability verdict, collect (or "
-                    "confirm) measurements in production/time order using "
-                    "rational subgroups, so that within-subgroup variation "
-                    "reflects common cause only."
-                ),
+                text=_t("rec.rec_collect_ordered_data", lang),
                 trigger_code="within_capability_not_assessed",
             )
         )
@@ -244,7 +195,7 @@ def interpret_capability_report(
     if ppk is not None:
         _emit_index_band(
             conclusions, topic=ConclusionTopic.PERFORMANCE, label="Ppk", value=ppk,
-            category=ppk_cat, thresholds=t, zero_variation=zero_overall,
+            category=ppk_cat, thresholds=t, zero_variation=zero_overall, lang=lang,
         )
 
     # -- 6. CENTERING: Cp present and Cpk substantially below it ----------------
@@ -258,11 +209,9 @@ def interpret_capability_report(
                         code="off_center",
                         topic=ConclusionTopic.CENTERING,
                         severity=Severity.WARNING,
-                        text=(
-                            f"Cpk ({_fmt(cpk)}) is materially below Cp ({_fmt(cp)}) "
-                            f"— a {gap * 100:.0f}% shortfall — which indicates the "
-                            "process mean is off-centre within the specification, "
-                            "not that the process is inherently too variable."
+                        text=_t(
+                            "concl.off_center", lang,
+                            cpk=_fmt(cpk, lang), cp=_fmt(cp, lang), gap=fmt_pct(gap, 0, lang),
                         ),
                         evidence={"cp": cp, "cpk": cpk, "gap_ratio": gap},
                     )
@@ -272,13 +221,7 @@ def interpret_capability_report(
                         code="rec_investigate_centering",
                         category=RecommendationCategory.INVESTIGATE_CENTERING,
                         severity=Severity.WARNING,
-                        text=(
-                            "The potential capability (Cp) is adequate but is not "
-                            "being realized because the process is off-centre. "
-                            "Investigate the process aim and consider shifting the "
-                            "process mean toward the specification nominal to "
-                            "recover capability."
-                        ),
+                        text=_t("rec.rec_investigate_centering", lang),
                         trigger_code="off_center",
                     )
                 )
@@ -288,9 +231,8 @@ def interpret_capability_report(
                         code="well_centered",
                         topic=ConclusionTopic.CENTERING,
                         severity=Severity.INFO,
-                        text=(
-                            f"Cpk ({_fmt(cpk)}) is close to Cp ({_fmt(cp)}); the "
-                            "process is reasonably centred within the specification."
+                        text=_t(
+                            "concl.well_centered", lang, cpk=_fmt(cpk, lang), cp=_fmt(cp, lang)
                         ),
                         evidence={"cp": cp, "cpk": cpk, "gap_ratio": gap},
                     )
@@ -308,12 +250,10 @@ def interpret_capability_report(
                     code="excessive_variation",
                     topic=ConclusionTopic.SPEC_MARGIN,
                     severity=Severity.WARNING,
-                    text=(
-                        f"Both Cp ({_fmt(cp)}) and Cpk ({_fmt(cpk)}) are below "
-                        f"{t.marginal_min:g}. Even perfectly centred, the process "
-                        "spread is too wide for the specification: the limiting "
-                        "factor is process variation (or a tight tolerance), not "
-                        "centring."
+                    text=_t(
+                        "concl.excessive_variation", lang,
+                        cp=_fmt(cp, lang), cpk=_fmt(cpk, lang),
+                        limit=fmt_spec(t.marginal_min, "g", lang),
                     ),
                     evidence={"cp": cp, "cpk": cpk},
                 )
@@ -323,14 +263,7 @@ def interpret_capability_report(
                     code="rec_reduce_variation",
                     category=RecommendationCategory.REDUCE_VARIATION,
                     severity=Severity.WARNING,
-                    text=(
-                        "Because potential capability itself is inadequate, "
-                        "centring adjustments alone cannot make the process "
-                        "capable. Reduce common-cause variation (tooling, "
-                        "fixturing, material consistency, machine condition) or, "
-                        "with the customer, review whether the tolerance is "
-                        "achievable for this process."
-                    ),
+                    text=_t("rec.rec_reduce_variation", lang),
                     trigger_code="excessive_variation",
                 )
             )
@@ -339,13 +272,7 @@ def interpret_capability_report(
                     code="rec_review_specification",
                     category=RecommendationCategory.REVIEW_SPECIFICATION,
                     severity=Severity.NOTICE,
-                    text=(
-                        "If the process variation reflects the true capability of "
-                        "the equipment, evaluate whether the specification width is "
-                        "appropriate for the process — an unachievably tight "
-                        "tolerance is a design/tolerancing issue, not a process "
-                        "defect."
-                    ),
+                    text=_t("rec.rec_review_specification", lang),
                     trigger_code="excessive_variation",
                 )
             )
@@ -362,12 +289,9 @@ def interpret_capability_report(
                     code="long_term_drift",
                     topic=ConclusionTopic.WITHIN_VS_OVERALL,
                     severity=Severity.WARNING,
-                    text=(
-                        f"Overall performance Ppk ({_fmt(ppk)}) is materially worse "
-                        f"than short-term capability Cpk ({_fmt(cpk)}) — a "
-                        f"{drift * 100:.0f}% gap. Within-subgroup variation is "
-                        "smaller than the total variation, which is the signature "
-                        "of between-subgroup drift or shifts over the study period."
+                    text=_t(
+                        "concl.long_term_drift", lang,
+                        ppk=_fmt(ppk, lang), cpk=_fmt(cpk, lang), gap=fmt_pct(drift, 0, lang),
                     ),
                     evidence={"cpk": cpk, "ppk": ppk, "drift_ratio": drift},
                 )
@@ -377,13 +301,7 @@ def interpret_capability_report(
                     code="rec_investigate_drift",
                     category=RecommendationCategory.INVESTIGATE_DRIFT,
                     severity=Severity.WARNING,
-                    text=(
-                        "The short-term process is tighter than its long-term "
-                        "behaviour. Investigate sources of between-subgroup "
-                        "variation: tool wear and setup drift, batch-to-batch "
-                        "material differences, and machine/operator/shift or "
-                        "environmental (temperature/humidity) effects over time."
-                    ),
+                    text=_t("rec.rec_investigate_drift", lang),
                     trigger_code="long_term_drift",
                 )
             )
@@ -393,10 +311,9 @@ def interpret_capability_report(
                     code="within_overall_consistent",
                     topic=ConclusionTopic.WITHIN_VS_OVERALL,
                     severity=Severity.INFO,
-                    text=(
-                        f"Short-term Cpk ({_fmt(cpk)}) and long-term Ppk "
-                        f"({_fmt(ppk)}) are close, indicating consistent behaviour "
-                        "with little between-subgroup drift over the study period."
+                    text=_t(
+                        "concl.within_overall_consistent", lang,
+                        cpk=_fmt(cpk, lang), ppk=_fmt(ppk, lang),
                     ),
                     evidence={"cpk": cpk, "ppk": ppk, "drift_ratio": drift},
                 )
@@ -414,12 +331,11 @@ def interpret_capability_report(
                     code="spec_margin_tight",
                     topic=ConclusionTopic.SPEC_MARGIN,
                     severity=Severity.NOTICE,
-                    text=(
-                        f"The specification width ({_fmt(spec.tolerance_width)}) is "
-                        f"narrower than the process's natural "
-                        f"{t.spec_margin_tight_sigma:g}-sigma band "
-                        f"({_fmt(band)}); the tolerance is tight relative to the "
-                        "current process spread."
+                    text=_t(
+                        "concl.spec_margin_tight", lang,
+                        width=_fmt(spec.tolerance_width, lang),
+                        k=fmt_spec(t.spec_margin_tight_sigma, "g", lang),
+                        band=_fmt(band, lang),
                     ),
                     evidence={
                         "tolerance_width": spec.tolerance_width,
@@ -436,11 +352,9 @@ def interpret_capability_report(
                 code="small_sample",
                 topic=ConclusionTopic.SAMPLE_SIZE,
                 severity=Severity.WARNING,
-                text=(
-                    f"Only {report.n_observations} observations were used "
-                    f"(< {t.min_observations}). Capability indices computed from "
-                    "small samples have wide confidence intervals and can be "
-                    "misleading."
+                text=_t(
+                    "concl.small_sample", lang,
+                    n=report.n_observations, min_n=t.min_observations,
                 ),
                 evidence={"n_observations": report.n_observations},
             )
@@ -450,11 +364,7 @@ def interpret_capability_report(
                 code="rec_collect_more_data",
                 category=RecommendationCategory.COLLECT_MORE_DATA,
                 severity=Severity.WARNING,
-                text=(
-                    "Collect additional rational subgroups before drawing firm "
-                    "capability conclusions; a larger, representative sample will "
-                    "narrow the capability confidence interval."
-                ),
+                text=_t("rec.rec_collect_more_data", lang),
                 trigger_code="small_sample",
             )
         )
@@ -464,10 +374,8 @@ def interpret_capability_report(
                 code="few_subgroups",
                 topic=ConclusionTopic.SAMPLE_SIZE,
                 severity=Severity.NOTICE,
-                text=(
-                    f"Only {report.n_subgroups} rational subgroups were used "
-                    f"(< {t.min_subgroups}); the within-subgroup sigma estimate and "
-                    "the stability picture rest on limited data."
+                text=_t(
+                    "concl.few_subgroups", lang, n=report.n_subgroups, min_n=t.min_subgroups
                 ),
                 evidence={"n_subgroups": report.n_subgroups},
             )
@@ -480,12 +388,7 @@ def interpret_capability_report(
                 code="non_normal",
                 topic=ConclusionTopic.NORMALITY,
                 severity=Severity.WARNING,
-                text=(
-                    "The normality test rejects the assumption of a normal "
-                    "distribution. Cp/Cpk/Pp/Ppk and their PPM/sigma-level "
-                    "translations assume normality, so their probability "
-                    "interpretation is unreliable for these data."
-                ),
+                text=_t("concl.non_normal", lang),
                 evidence={
                     "shapiro_p": report.normality.shapiro_p,
                 },
@@ -496,12 +399,7 @@ def interpret_capability_report(
                 code="rec_check_distribution",
                 category=RecommendationCategory.CHECK_DISTRIBUTION,
                 severity=Severity.WARNING,
-                text=(
-                    "Investigate the distributional behaviour before relying on "
-                    "normal-theory capability: check for mixtures, skew, or "
-                    "boundedness, and consider a distribution-appropriate "
-                    "capability method or a validated transformation."
-                ),
+                text=_t("rec.rec_check_distribution", lang),
                 trigger_code="non_normal",
             )
         )
@@ -514,12 +412,10 @@ def interpret_capability_report(
                 code="cpk_confidence_interval",
                 topic=ConclusionTopic.CONFIDENCE_INTERVAL,
                 severity=Severity.INFO,
-                text=(
-                    f"The approximate {ci.confidence * 100:.0f}% confidence "
-                    f"interval for Cpk is [{_fmt(ci.lower)}, {_fmt(ci.upper)}]. "
-                    "This is a large-sample normal approximation, not an exact "
-                    "interval, and its assumptions (normality, stability) must "
-                    "hold for it to be valid."
+                text=_t(
+                    "concl.cpk_confidence_interval", lang,
+                    conf=fmt_pct(ci.confidence, 0, lang),
+                    lower=_fmt(ci.lower, lang), upper=_fmt(ci.upper, lang),
                 ),
                 evidence={
                     "lower": ci.lower, "upper": ci.upper,
@@ -535,10 +431,10 @@ def interpret_capability_report(
                 code="rule_violations_detail",
                 topic=ConclusionTopic.RULE_VIOLATIONS,
                 severity=Severity.WARNING,
-                text=(
-                    "SPC control-rule violations were detected: "
-                    f"{', '.join(report.stability.triggered_rule_ids)} "
-                    f"({report.stability.n_violations} violation(s) total)."
+                text=_t(
+                    "concl.rule_violations_detail", lang,
+                    rule_ids=", ".join(report.stability.triggered_rule_ids),
+                    n=report.stability.n_violations,
                 ),
                 evidence={
                     "triggered_rule_ids": list(report.stability.triggered_rule_ids),
@@ -559,12 +455,14 @@ def interpret_capability_report(
             report.normality is not None and report.normality.normal is False
         ),
         insufficient_sample=(report.n_observations < t.min_observations),
+        lang=lang,
     )
 
     headline = _build_headline(
         unstable=unstable, stability_assessed=stability_assessed,
         cpk=cpk, cpk_cat=cpk_cat, ppk=ppk, ppk_cat=ppk_cat,
         zero_variation=(zero_within or zero_overall),
+        lang=lang,
     )
 
     return InterpretationReport(
@@ -587,6 +485,7 @@ def _emit_index_band(
     category: CapabilityCategory,
     thresholds: InterpretationThresholds,
     zero_variation: bool,
+    lang: str = DEFAULT_LANG,
 ) -> None:
     """Emit a factual band conclusion for a capability/performance index."""
     if zero_variation or isinf(value):
@@ -599,35 +498,22 @@ def _emit_index_band(
         CapabilityCategory.EXCELLENT: Severity.INFO,
         CapabilityCategory.UNDEFINED: Severity.INFO,
     }[category]
-    band_text = {
-        CapabilityCategory.INADEQUATE: (
-            f"below {thresholds.marginal_min:g}: the process does not meet the "
-            "specification with adequate margin"
-        ),
-        CapabilityCategory.MARGINAL: (
-            f"in the marginal band [{thresholds.marginal_min:g}, "
-            f"{thresholds.capable_min:g}): barely adequate, with little safety "
-            "margin"
-        ),
-        CapabilityCategory.CAPABLE: (
-            f"in the capable band [{thresholds.capable_min:g}, "
-            f"{thresholds.excellent_min:g}): the process meets the specification "
-            "with reasonable margin"
-        ),
-        CapabilityCategory.EXCELLENT: (
-            f"at or above {thresholds.excellent_min:g}: the process meets the "
-            "specification with substantial margin"
-        ),
-    }[category]
+    code = f"{topic.value}_{category.value}"
+    # No wording exists for an UNDEFINED band (KeyError, as before the catalogue).
+    text = _t(
+        f"concl.{code}", lang,
+        label=label,
+        value=fmt_spec(value, ".3g", lang),
+        marginal_min=fmt_spec(thresholds.marginal_min, "g", lang),
+        capable_min=fmt_spec(thresholds.capable_min, "g", lang),
+        excellent_min=fmt_spec(thresholds.excellent_min, "g", lang),
+    )
     conclusions.append(
         StatisticalConclusion(
-            code=f"{topic.value}_{category.value}",
+            code=code,
             topic=topic,
             severity=sev,
-            text=(
-                f"{label} = {value:.3g} is {band_text}. (Category bands are an "
-                "engineering interpretation convention, not a statistical law.)"
-            ),
+            text=text,
             evidence={"index": label, "value": value, "category": category.value},
         )
     )
@@ -645,6 +531,7 @@ def _maybe_add_maintain(
     zero_variation: bool = False,
     normality_rejected: bool = False,
     insufficient_sample: bool = False,
+    lang: str = DEFAULT_LANG,
 ) -> None:
     """Add a MAINTAIN recommendation only when the evidence genuinely supports it.
 
@@ -687,11 +574,7 @@ def _maybe_add_maintain(
                 code="rec_maintain",
                 category=RecommendationCategory.MAINTAIN,
                 severity=Severity.INFO,
-                text=(
-                    "The process is stable and capable. Maintain current controls "
-                    "and continue SPC monitoring to detect any future shift or "
-                    "drift early."
-                ),
+                text=_t("rec.rec_maintain", lang),
                 trigger_code="process_stable",
             )
         )
@@ -706,26 +589,22 @@ def _build_headline(
     ppk: Optional[float],
     ppk_cat: CapabilityCategory,
     zero_variation: bool,
+    lang: str = DEFAULT_LANG,
 ) -> str:
     """Build a single-sentence factual headline (a conclusion, never advice)."""
     if zero_variation:
-        return (
-            "Zero observed variation — capability indices are undefined (+inf); "
-            "verify gauge resolution and data before interpreting."
-        )
+        return _t("headline.zero_variation", lang)
     if unstable:
-        return (
-            "Process is statistically UNSTABLE; capability indices are retained "
-            "but are not reliable evidence of future performance until the "
-            "process is brought into control."
-        )
-    cpk_txt = "n/a" if cpk is None else f"{cpk:.3g} ({cpk_cat.value})"
-    stab_txt = (
-        "stable" if stability_assessed else "stability not assessed"
+        return _t("headline.unstable", lang)
+    stab_txt = _t(
+        "term.headline_stab.stable" if stability_assessed else "term.headline_stab.not_assessed",
+        lang,
     )
     if cpk is None:
-        return (
-            f"Process {stab_txt}; within-subgroup capability (Cpk) not assessed "
-            "— only overall performance (Ppk) is reported for these data."
-        )
-    return f"Process {stab_txt}; Cpk = {cpk_txt} on the evaluated data."
+        return _t("headline.no_cpk", lang, stab=stab_txt)
+    return _t(
+        "headline.cpk", lang,
+        stab=stab_txt,
+        cpk=fmt_spec(cpk, ".3g", lang),
+        cat=_t(f"term.cat.{cpk_cat.value}", lang),
+    )

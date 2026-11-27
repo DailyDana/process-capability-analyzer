@@ -736,7 +736,7 @@ class TestSignatureCompleteness:
         "values", "chart_kind", "subgroup_size", "spec", "unit", "rule_set",
         "within_estimator", "ci_alpha", "time_ordered", "original_indices",
         "guard_thresholds", "interp_thresholds",
-        "n_baseline", "excluded", "frozen_limits",
+        "n_baseline", "excluded", "frozen_limits", "lang",
     }
 
     def test_no_unreviewed_request_fields(self) -> None:
@@ -811,6 +811,7 @@ class TestSignatureCompleteness:
             ("n_baseline", 2),
             ("excluded", ((1, "tool change"),)),
             ("frozen_limits", FrozenLimits("xbar_r", 3, 10.0, 12.0, 8.0, 1.0, 2.5, 0.0)),
+            ("lang", "tr"),
         ],
     )
     def test_each_input_changes_the_signature(self, field, value) -> None:

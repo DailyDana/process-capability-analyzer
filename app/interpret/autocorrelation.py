@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from typing import Optional
 
+from app.i18n import DEFAULT_LANG, fmt_pct, fmt_spec, t
 from app.interpret.models import (
     ConclusionTopic,
     EngineeringRecommendation,
@@ -30,31 +31,27 @@ PRACTICAL_R1: float = 0.3
 
 
 def autocorrelation_findings(
-    ac: Optional[AutocorrelationResult], practical_r1: float = PRACTICAL_R1
+    ac: Optional[AutocorrelationResult],
+    practical_r1: float = PRACTICAL_R1,
+    *,
+    lang: str = DEFAULT_LANG,
 ) -> tuple[Optional[StatisticalConclusion], Optional[EngineeringRecommendation]]:
     """``(None, None)`` unless the lag-1 autocorrelation is significant."""
     if ac is None or not ac.significant or ac.r1 is None or ac.bound is None:
         return None, None
     positive = ac.r1 > 0
     severity = Severity.WARNING if abs(ac.r1) >= practical_r1 else Severity.NOTICE
-    effect = (
-        "Consecutive readings are alike, so the moving range understates the process "
-        "spread: the I-MR limits are narrower than they should be and out-of-control "
-        "signals may be false alarms. Cp/Cpk, which use the same within sigma, are "
-        "overstated."
-        if positive else
-        "Consecutive readings alternate, so the moving range overstates the process "
-        "spread: the I-MR limits are wider than they should be and real signals may "
-        "be missed. Cp/Cpk are understated."
-    )
+    variant = "positive" if positive else "negative"
     conclusion = StatisticalConclusion(
         code="autocorrelated_observations",
         topic=ConclusionTopic.INDEPENDENCE,
         severity=severity,
-        text=(
-            f"The individual readings are autocorrelated: lag-1 r1 = {ac.r1:.3f}, outside "
-            f"+/-{ac.bound:.3f} (approximate {100 * (1 - ac.alpha):.0f}% bound for an independent "
-            f"series of {ac.n}). {effect}"
+        text=t(
+            f"concl.autocorrelated_observations.{variant}", lang,
+            r1=fmt_spec(ac.r1, ".3f", lang),
+            bound=fmt_spec(ac.bound, ".3f", lang),
+            conf=fmt_pct(1 - ac.alpha, 0, lang),
+            n=ac.n,
         ),
         evidence={"r1": ac.r1, "bound": ac.bound, "p_value": ac.p_value, "n": ac.n},
     )
@@ -62,16 +59,7 @@ def autocorrelation_findings(
         code="rec_address_autocorrelation",
         category=RecommendationCategory.ADDRESS_AUTOCORRELATION,
         severity=severity,
-        text=(
-            "Find what links consecutive parts (tool wear, temperature, material lot, "
-            "sampling faster than the process changes). Sampling less often, or charting "
-            "subgroup averages over a longer interval, restores independence; otherwise "
-            "treat the I-MR signals as provisional."
-            if positive else
-            "Look for over-adjustment after each reading, or for two alternating streams "
-            "(fixtures, cavities, spindles) merged into one series; chart each stream on "
-            "its own."
-        ),
+        text=t(f"rec.rec_address_autocorrelation.{variant}", lang),
         trigger_code="autocorrelated_observations",
     )
     return conclusion, recommendation

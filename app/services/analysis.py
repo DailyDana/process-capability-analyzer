@@ -22,6 +22,7 @@ from typing import Optional, Sequence
 import numpy as np
 
 from app.capability.guards import GuardThresholds, NormalityResult, assess_normality
+from app.i18n import DEFAULT_LANG, check_lang, t
 from app.interpret.autocorrelation import autocorrelation_findings
 from app.spc.phases import FrozenLimits, apply_limits, baseline_mask, estimate_limits
 from app.statistics.autocorrelation import AutocorrelationResult, lag1_autocorrelation
@@ -126,6 +127,9 @@ class AnalysisRequest:
     n_baseline: Optional[int] = None
     excluded: tuple[tuple[int, str], ...] = ()
     frozen_limits: Optional[FrozenLimits] = None
+    # Language of every text in the outcome (errors, warnings, interpretation);
+    # see app.i18n. Numbers and codes do not depend on it.
+    lang: str = DEFAULT_LANG
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,16 +147,20 @@ class PhaseSummary:
     signals_in_baseline: int
     signals_after_baseline: int
 
-    def describe(self) -> Optional[str]:
+    def describe(self, lang: str = DEFAULT_LANG) -> Optional[str]:
         """One line for the report's methodology table; ``None`` for the default."""
         if self.mode == "all":
             return None
         if self.mode == "imported":
-            return "imported (frozen), nothing re-estimated from these data"
-        text = f"estimated from {self.n_baseline} baseline point(s), applied to all {self.n_points}"
+            return t("phase.imported", lang)
+        text = t("phase.baseline", lang, nb=self.n_baseline, n=self.n_points)
         if self.excluded:
-            left_out = "; ".join(f"{pos} ({reason.strip() or 'no reason recorded'})" for pos, reason in self.excluded)
-            text += f"; left out of the baseline: {left_out}"
+            left_out = "; ".join(
+                t("phase.left_out_item", lang, pos=pos,
+                  reason=reason.strip() or t("term.reason.not_recorded", lang))
+                for pos, reason in self.excluded
+            )
+            text += t("phase.left_out", lang, items=left_out)
         return text
 
 
@@ -261,20 +269,17 @@ def run_analysis(request: AnalysisRequest) -> AnalysisOutcome:
     the SPC rule engine run BEFORE capability, so the capability report can carry
     the stability verdict rather than being quoted in isolation.
     """
+    # An unknown language is a programming error, not a user error: refuse it
+    # before any work instead of failing at whichever text comes first.
+    lang = check_lang(request.lang)
     values = np.asarray(request.values, dtype=np.float64)
     n = int(values.size)
     warnings: list[str] = []
 
     if n < 2:
-        return _fail(
-            f"At least 2 valid measurements are required to run an analysis; "
-            f"got {n}."
-        )
+        return _fail(t("analysis.err.too_few_values", lang, n=n))
     if not np.isfinite(values).all():
-        return _fail(
-            "The measurement series still contains missing or non-finite values. "
-            "Clean the data before running the analysis."
-        )
+        return _fail(t("analysis.err.non_finite", lang))
 
     # --- Descriptive statistics (M1) ---
 
@@ -286,7 +291,7 @@ def run_analysis(request: AnalysisRequest) -> AnalysisOutcome:
 
     if request.chart_kind is ChartKind.IMR:
         if n < 2:
-            return _fail("The I-MR chart needs at least 2 observations.")
+            return _fail(t("analysis.err.imr_too_few", lang))
         try:
             chart_pair = imr_chart(values)
         except ValueError as exc:
@@ -322,6 +327,7 @@ def run_analysis(request: AnalysisRequest) -> AnalysisOutcome:
     kind = request.chart_kind.value
     chart_data = values if request.chart_kind is ChartKind.IMR else list(sg.subgroups)
     n_points = len(chart_data)
+    # Which word the point-level messages use: "reading" (I-MR) or "subgroup".
     point_name = "reading" if request.chart_kind is ChartKind.IMR else "subgroup"
     try:
         if request.frozen_limits is not None:
@@ -339,19 +345,25 @@ def run_analysis(request: AnalysisRequest) -> AnalysisOutcome:
         return _fail(str(exc))
     last_base = int(np.nonzero(base)[0].max()) if base.any() else -1
     if mode == "imported":
-        origin = f" (set from {limits.n_baseline} {point_name}s)" if limits.n_baseline else ""
-        warnings.append(
-            f"Control limits were imported{origin} and applied to these data; nothing was re-estimated."
-        )
+        if limits.n_baseline:
+            warnings.append(
+                t(f"analysis.warn.limits_imported_from.{point_name}", lang, n=limits.n_baseline)
+            )
+        else:
+            warnings.append(t("analysis.warn.limits_imported", lang))
     elif mode == "baseline":
         warnings.append(
-            f"Control limits were estimated from {int(base.sum())} {point_name}(s) among the first "
-            f"{last_base + 1} (Phase I) and applied to all {n_points}."
+            t(
+                f"analysis.warn.limits_baseline.{point_name}", lang,
+                k=int(base.sum()), first=last_base + 1, n=n_points,
+            )
         )
         for pos, reason in request.excluded:
             warnings.append(
-                f"{point_name.capitalize()} {pos} left out of the control limits. "
-                f"Reason: {reason.strip() or 'none recorded'}."
+                t(
+                    f"analysis.warn.point_excluded.{point_name}", lang,
+                    pos=pos, reason=reason.strip() or t("term.reason.none_recorded", lang),
+                )
             )
 
     if request.original_indices is not None:
@@ -382,10 +394,7 @@ def run_analysis(request: AnalysisRequest) -> AnalysisOutcome:
                 after_base += 1
     phase = PhaseSummary(mode, n_points, int(base.sum()), tuple(request.excluded), in_base, after_base)
     if mode == "baseline" and in_base:
-        warnings.append(
-            f"The baseline is not stable yet: {in_base} signal(s) fall within it. Find the cause, leave "
-            f"those {point_name}s out with the reason, and recompute until the baseline shows no signal."
-        )
+        warnings.append(t(f"analysis.warn.baseline_unstable.{point_name}", lang, k=in_base))
 
     # --- Chart models for rendering (M4) ---
     chart_models = build_pair_model(
@@ -420,7 +429,7 @@ def run_analysis(request: AnalysisRequest) -> AnalysisOutcome:
     autocorrelation: Optional[AutocorrelationResult] = None
     if request.chart_kind is ChartKind.IMR and request.time_ordered and analysed.size >= 3:
         autocorrelation = lag1_autocorrelation(analysed)
-    ac_conclusion, ac_recommendation = autocorrelation_findings(autocorrelation)
+    ac_conclusion, ac_recommendation = autocorrelation_findings(autocorrelation, lang=lang)
 
     # --- Data regime: the attestation is authoritative (never inferred) ------
     # Without a time-order attestation there is no rational subgrouping, so the
@@ -437,14 +446,7 @@ def run_analysis(request: AnalysisRequest) -> AnalysisOutcome:
         )
     else:
         regime = DataRegime.UNORDERED
-        warnings.append(
-            "Measurements are NOT attested to be in production/time order, so "
-            "they are treated as an unordered sample: Cp/Cpk (within-subgroup "
-            "capability) are not reported because rational subgrouping cannot "
-            "be assumed, and the control charts are shown for reference only "
-            "rather than as a stability verdict. Pp/Ppk (overall performance) "
-            "remain valid. Confirm the time order to enable full SPC analysis."
-        )
+        warnings.append(t("analysis.warn.unordered", lang))
 
     # --- Capability WITH stability attached (M2) ---
     capability: Optional[CapabilityReport] = None
@@ -463,7 +465,7 @@ def run_analysis(request: AnalysisRequest) -> AnalysisOutcome:
             ci_alpha=request.ci_alpha,
             thresholds=request.guard_thresholds,
         )
-        interpretation = interpret(capability, thresholds=request.interp_thresholds)
+        interpretation = interpret(capability, thresholds=request.interp_thresholds, lang=lang)
         if ac_conclusion is not None and ac_recommendation is not None:
             interpretation = replace(
                 interpretation,
@@ -471,11 +473,7 @@ def run_analysis(request: AnalysisRequest) -> AnalysisOutcome:
                 recommendations=interpretation.recommendations + (ac_recommendation,),
             )
     else:
-        warnings.append(
-            "No specification limits were provided, so capability/performance "
-            "indices and the engineering interpretation cannot be computed. "
-            "SPC charts and stability analysis are still available."
-        )
+        warnings.append(t("analysis.warn.no_spec", lang))
         if ac_conclusion is not None:
             warnings.append(ac_conclusion.text)
 

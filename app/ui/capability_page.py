@@ -152,7 +152,7 @@ def _init_state() -> None:
 
 def _signature(values, chart_kind, subgroup_size, spec, rule_set, estimator, unit,
                time_ordered, interp_thresholds, original_indices=None,
-               n_baseline=None, excluded=(), frozen_limits=None):
+               n_baseline=None, excluded=(), frozen_limits=None, lang="en"):
     """Identity of the inputs an analysis depends on (detects staleness).
 
     MUST cover every ``AnalysisRequest`` field that can change
@@ -182,6 +182,9 @@ def _signature(values, chart_kind, subgroup_size, spec, rule_set, estimator, uni
         n_baseline,
         tuple(excluded),
         None if frozen_limits is None else dataclasses.astuple(frozen_limits),
+        # The texts of the outcome (errors, warnings, interpretation) follow the
+        # request's language; the page runs in English today.
+        lang,
     )
 
 

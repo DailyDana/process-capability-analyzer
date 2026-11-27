@@ -39,6 +39,7 @@ from typing import Any, Optional, Sequence
 import pandas as pd
 
 from app.data.validation import DetailedCleaning, RowStatus
+from app.i18n import DEFAULT_LANG, check_lang, t
 from app.interpret.thresholds import InterpretationThresholds
 from app.reporting.bundle import AnalysisBundle, ExportMeta
 from app.services.analysis import (
@@ -92,6 +93,8 @@ class StudyOptions:
     within_estimator: WithinEstimator = WithinEstimator.AUTO
     time_ordered: bool = True
     interp_thresholds: InterpretationThresholds = field(default_factory=InterpretationThresholds)
+    #: Language of the study's texts (see app.i18n); passed into every AnalysisRequest.
+    lang: str = DEFAULT_LANG
 
 
 class StudyStatus(str, Enum):
@@ -213,17 +216,13 @@ def _trim_trailing_blanks(raw: list) -> list:
     return raw[:end]
 
 
-def _number_problem(label: str, value: Any) -> str:
+def _number_problem(label: str, value: Any, lang: str = DEFAULT_LANG) -> str:
     """Why a limit value is not usable as a number ("" when it is a real number or absent)."""
     if value is None:
         return ""
     if isinstance(value, bool) or not isinstance(value, numbers.Real):
-        return f"{label} must be a number; got {value!r}."
+        return t("study.err.not_a_number", lang, label=label, value=repr(value))
     return ""
-
-
-#: Chart names in plain text for error messages.
-_CHART_NAMES = {ChartKind.XBAR_R: "X-bar/R", ChartKind.XBAR_S: "X-bar/S", ChartKind.IMR: "I-MR"}
 
 
 def _failed(
@@ -295,6 +294,7 @@ def _resolve_design(spec: CharacteristicSpec, options: StudyOptions) -> tuple[Ch
     the capability page. When the design is invalid the returned kind and size
     are only placeholders for the failed result.
     """
+    lang = options.lang
     raw = spec.subgroup_size if spec.subgroup_size is not None else options.subgroup_size
     try:
         size = int(raw)
@@ -306,23 +306,21 @@ def _resolve_design(spec: CharacteristicSpec, options: StudyOptions) -> tuple[Ch
         try:
             kind = ChartKind(spec.chart)
         except ValueError:
-            return ChartKind.IMR, max(size, 0), f"Unknown control chart {spec.chart!r}."
+            return ChartKind.IMR, max(size, 0), t(
+                "study.err.unknown_chart", lang, chart=repr(spec.chart)
+            )
     if not valid_size:
-        return kind or ChartKind.IMR, max(size, 0), (
-            f"The subgroup size must be a whole number of at least 1; got {raw!r}."
+        return kind or ChartKind.IMR, max(size, 0), t(
+            "study.err.subgroup_size", lang, value=repr(raw)
         )
     if kind is None:
         kind = auto_chart(size)
     elif kind is ChartKind.IMR:
         if spec.subgroup_size is not None and size > 1:
-            return kind, size, (
-                f"The I-MR chart works on individual readings (subgroup size 1), "
-                f"but a subgroup size of {size} was given."
-            )
+            return kind, size, t("study.err.imr_subgroup", lang, size=size)
     elif size < 2:
-        return kind, size, (
-            f"The {_CHART_NAMES[kind]} chart needs subgroups of at least 2 readings, "
-            f"but the subgroup size is {size}."
+        return kind, size, t(
+            "study.err.xbar_subgroup", lang, chart=t(f"term.chart.{kind.value}", lang), size=size
         )
     if kind is ChartKind.IMR:
         size = 1
@@ -350,6 +348,7 @@ def _analyse_one(
     seen: set[str],
     source_name: str,
 ) -> CharacteristicResult:
+    lang = options.lang
     name = str(spec.name).strip()
     key = _match_key(spec.name)
     kind, size, design_error = _resolve_design(spec, options)
@@ -362,16 +361,14 @@ def _analyse_one(
     if spec.error:
         return fail(spec.error)
     if duplicate:
-        return fail(f"Duplicate characteristic '{name}'.")
+        return fail(t("study.err.duplicate", lang, name=name))
     if design_error:
         return fail(design_error)
     if spec.lsl is None and spec.usl is None:
-        return fail(
-            f"No specification limits were given for '{name}'; at least an LSL or a USL is needed."
-        )
+        return fail(t("study.err.no_limits", lang, name=name))
     problems = [
-        _number_problem(label, value)
-        for label, value in (("LSL", spec.lsl), ("USL", spec.usl), ("Nominal", spec.nominal))
+        _number_problem(t(f"term.limit.{limit}", lang), value, lang)
+        for limit, value in (("lsl", spec.lsl), ("usl", spec.usl), ("nominal", spec.nominal))
     ]
     if any(problems):
         return fail(" ".join(p for p in problems if p))
@@ -381,14 +378,14 @@ def _analyse_one(
             usl=spec.usl, lsl=spec.lsl, nominal=spec.nominal, unit=spec.unit
         )
     except (TypeError, ValueError, OverflowError) as exc:  # last guard: never raise for user input
-        return fail(f"The specification of '{name}' is not valid: {exc}")
+        return fail(t("study.err.invalid_spec_detail", lang, name=name, detail=exc))
     if errors or limits is None:
-        return fail(" ".join(errors) or f"The specification of '{name}' is not valid.")
+        return fail(" ".join(errors) or t("study.err.invalid_spec", lang, name=name))
     columns = positions.get(key, [])
     if not columns:
-        return fail(f"Column '{name}' was not found in the data.")
+        return fail(t("study.err.column_missing", lang, name=name))
     if len(columns) > 1:
-        return fail(f"Column '{name}' appears more than once in the data.")
+        return fail(t("study.err.column_duplicate", lang, name=name))
 
     raw = _trim_trailing_blanks([_cell(v) for v in frame.iloc[:, columns[0]].tolist()])
     cleaning = clean_column(raw)
@@ -398,9 +395,7 @@ def _analyse_one(
         n_valid = len(cleaning.used_indices)
         if n_valid and not kept:
             return fail(
-                f"Column '{name}' has {n_valid} valid measurement(s), but no complete subgroup of "
-                f"{size} consecutive rows: every block of {size} rows has a blank or invalid cell "
-                f"or is cut short by the end of the column.",
+                t("study.err.no_complete_subgroup", lang, name=name, n_valid=n_valid, size=size),
                 cleaning=cleaning,
                 dropped=dropped,
             )
@@ -422,6 +417,7 @@ def _analyse_one(
         within_estimator=options.within_estimator,
         time_ordered=options.time_ordered,
         interp_thresholds=options.interp_thresholds,
+        lang=lang,
     )
     outcome = run_analysis(request)
     status, index = _classify(outcome, options.interp_thresholds)
@@ -475,6 +471,7 @@ def run_study(
     characteristic could be analysed; the per-characteristic results are filled
     in either case.
     """
+    check_lang(options.lang)  # a programming error, refused before any work
     positions = _column_positions(frame)
     seen: set[str] = set()
     results = tuple(
@@ -488,9 +485,9 @@ def run_study(
 
     error = ""
     if not results:
-        error = "No characteristics were specified, so there is nothing to analyse."
+        error = t("study.err.no_characteristics", options.lang)
     elif all(r.status is StudyStatus.FAILED for r in results):
-        error = f"None of the {len(results)} characteristic(s) could be analysed."
+        error = t("study.err.none_analysed", options.lang, n=len(results))
     return StudyOutcome(
         ok=not error,
         error=error,
@@ -498,4 +495,5 @@ def run_study(
         ranked=ranked,
         unspecified_columns=unspecified,
         source_name=source_name,
+        lang=options.lang,
     )
