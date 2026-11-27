@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import re
 import string
-from collections import Counter
 from dataclasses import replace
 from typing import Callable
 
@@ -121,10 +120,10 @@ def _negative_index() -> AnalysisRequest:
 
 EXTRA: dict[str, Callable[[], AnalysisRequest]] = {
     "baseline_excluded": _with(
-        "pistonrings", excluded=((3, "takım değişimi"), (7, "  ")),
+        "pistonrings", excluded=((3, "T-12"), (7, "  ")),
     ),
     "imr_baseline_excluded": _with(
-        "sample_measurements", n_baseline=30, excluded=((4, ""), (9, "ayar")),
+        "sample_measurements", n_baseline=30, excluded=((4, ""), (9, "M-04")),
     ),
     "baseline_unstable": _with("process_unstable", n_baseline=10),
     "imr_baseline_unstable": _with("small_sample", values=SCENARIOS["process_unstable"]().values[:40],
@@ -272,7 +271,7 @@ class TestPhaseDescription:
     @pytest.mark.parametrize("summary", [
         PhaseSummary("imported", 40, 0, (), 0, 3),
         PhaseSummary("baseline", 40, 25, (), 1, 2),
-        PhaseSummary("baseline", 40, 23, ((3, "takım"), (8, " ")), 0, 2),
+        PhaseSummary("baseline", 40, 23, ((3, "T-12"), (8, " ")), 0, 2),
     ])
     def test_turkish_describe(self, summary: PhaseSummary) -> None:
         en, tr = summary.describe(), summary.describe("tr")
@@ -397,7 +396,8 @@ class TestStudy:
     def test_both_numbers_named_in_one_reason(self, studies) -> None:
         _, tr = studies
         reason = next(r.outcome.error for r in tr.results if r.spec.name == "B2")
-        assert reason.count("sayı olmalı") == 2
+        marker = TR["study.err.not_a_number"].split("{label}")[1].split("{value}")[0]
+        assert reason.count(marker) == 2
 
     def test_study_level_errors(self) -> None:
         frame = _study_frame()

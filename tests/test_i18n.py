@@ -104,7 +104,8 @@ class TestLookup:
 
     def test_parameters_are_filled_in(self) -> None:
         assert t("study.err.column_missing", "en", name="Çap") == "Column 'Çap' was not found in the data."
-        assert t("study.err.column_missing", "tr", name="Çap") == "'Çap' sütunu veride bulunamadı."
+        assert t("study.err.column_missing", "tr", name="D1") == TR["study.err.column_missing"].format(name="D1")
+        assert "D1" in t("study.err.column_missing", "tr", name="D1")
 
     def test_braces_in_parameters_are_not_reinterpreted(self) -> None:
         assert t("study.err.duplicate", "en", name="{x}") == "Duplicate characteristic '{x}'."
