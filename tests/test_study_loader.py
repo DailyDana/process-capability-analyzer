@@ -1103,7 +1103,10 @@ TOLERANCE_HEADERS = [
     ("Tol (+/–)", "tol"), ("Tol (+/-)", "tol"), ("Tol (±)", "tol"), ("Tol [+/-]", "tol"),
     ("Tol ( + / - )", "tol"), ("Tolerance (+/-)", "tol"), ("Tol (+/-) [mm]", "tol"),
     ("Tol (+/- mm)", "tol"), ("Tol (± mm)", "tol"), ("Tol +/- (mm)", "tol"), ("Tol (mm) +/-", "tol"),
+    ("Tol (+-)", "tol"), ("Tol (-+)", "tol"), ("Tol (+ / -)", "tol"), ("Tol (+" + _HY + ")", "tol"),
+    ("Tol (+/" + _FULL + ")", "tol"),
     ("+/-", "tol"), ("±", "tol"), ("(+/-)", "tol"), ("[±]", "tol"), ("+ / -", "tol"),
+    ("+/–", "tol"), ("+/−", "tol"), ("(+/- mm)", "tol"),
     # decision 25: every dash-like character is a minus
     ("Tol +/" + _HY, "tol"), ("Tol +/" + _NBH, "tol"), ("Tol +/" + _FIG, "tol"),
     ("Tol +/" + _SMALL, "tol"), ("Tol +/" + _FULL, "tol"), ("Tol (+/" + _HY + ")", "tol"),
@@ -1137,7 +1140,8 @@ TOLERANCE_HEADERS = [
     # direction word: upper side, signs agree or are absent
     ("Üst Tolerans", "tol_plus"), ("ÜST TOLERANS", "tol_plus"), ("Ust Tolerans", "tol_plus"),
     ("Üst Tol", "tol_plus"), ("Üst Tol.", "tol_plus"), ("Üst Tol (+)", "tol_plus"),
-    ("Üst-Tolerans", "tol_plus"), ("Üst-Tol", "tol_plus"), ("Ust-Tol", "tol_plus"),
+    ("Üst-Tolerans", "tol_plus"), ("ÜST-TOLERANS", "tol_plus"), ("Üst-Tol", "tol_plus"),
+    ("üst-tol", "tol_plus"), ("Ust-Tol", "tol_plus"),
     ("Üst" + _EN + "Tolerans", "tol_plus"), ("Üst " + _EN + " Tolerans", "tol_plus"),
     ("Tolerans" + _EN + "Üst", "tol_plus"),
     ("Üst Tolerans (lbf-in)", "tol_plus"), ("Üst Tolerans (mm)", "tol_plus"),
@@ -1170,9 +1174,12 @@ TOLERANCE_HEADERS = [
     ("Üst Tol (-)", "tol_plus"), ("Üst Tolerans (-)", "tol_plus"), ("Upper Tol (-)", "tol_plus"),
     ("Üst Tol (+/-)", "tol_plus"), ("Üst Tolerans (+/-)", "tol_plus"), ("Upper Tol (+/-)", "tol_plus"),
     ("Alt Tolerans (+)", "tol_minus"), ("Lower Tol (+)", "tol_minus"), ("Lower Tol ±", "tol_minus"),
-    # two directions: not recognised (a warning, never a guess)
+    # both side words in brackets: the ± in words, symmetric
+    ("Tol (plus/minus)", "tol"), ("Tolerance (plus-minus)", "tol"), ("Tolerans (artı/eksi)", "tol"),
+    ("Tol (alt/üst)", "tol"), ("Tolerance (Upper/Lower)", "tol"),
+    # both side words in the name, or a bracket against the name: not recognised (a warning)
     ("Upper/Lower Tol", None), ("Tol Upper/Lower", None), ("Tolerance Plus/Minus", None),
-    ("Üst Tolerans (alt)", None),
+    ("Plus/Minus Tol", None), ("Tolerance Upper/Lower", None), ("Üst Tolerans (alt)", None),
     # not tolerance columns: unchanged
     ("LSL", "lsl"), ("LSL (mm)", "lsl"), ("LSL (-)", "lsl"), ("LSL –", "lsl"), ("ASL", "lsl"),
     ("Alt Limit", "lsl"), ("Min", "lsl"), ("USL", "usl"), ("USL [mm]", "usl"), ("USL (+)", "usl"),
@@ -1186,7 +1193,8 @@ TOLERANCE_HEADERS = [
     ("Karakteristik (adı)", "characteristic"),
     ("Upper Limit", None), ("Lower Limit", None), ("Upper Spec", None), ("Lower Spec", None),
     ("Upper Spec Limit", None), ("Upper Tolerance Limit", None), ("Lower Tolerance Limit", None),
-    ("Upper Tol Limit", None), ("Lower Control Limit", None), ("Upper Control Limit", None),
+    ("Upper Tol Limit", None), ("Lower Tol Limit", None), ("Tol Max/Min", None),
+    ("Lower Control Limit", None), ("Upper Control Limit", None),
     ("UCL", None), ("LCL", None), ("UTL", None), ("LTL", None), ("Tolerance Class", None),
     ("Tol Class", None), ("Tolerance Zone", None), ("Tolerance Band", None), ("Tolerance Grade", None),
     ("Tol Max", None), ("Tol Min", None), ("Max Tol", None), ("Upper", None), ("Lower", None),
@@ -1208,7 +1216,7 @@ def test_tolerance_header_mapping(header, key):
 def test_tolerance_header_mapping_ignores_a_unit_bracket(suffix):
     """Property check: appending a unit leaves every tolerance row of the table where it was."""
     rows = [(h, k) for h, k in TOLERANCE_HEADERS if k in ("tol", "tol_plus", "tol_minus")]
-    assert len(rows) > 150
+    assert len(rows) >= 200
     moved = [(h, k, study_loader._map_header(h + suffix)) for h, k in rows
              if study_loader._map_header(h + suffix) != k]
     assert moved == []

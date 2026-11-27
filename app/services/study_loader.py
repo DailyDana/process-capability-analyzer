@@ -702,7 +702,10 @@ def _classify_header(raw: Any) -> tuple[Optional[str], bool]:
        ``Tolerance Class`` and ``Tol Max`` stay unrecognised.
     4. Side words (Upper/Lower, Plus/Minus, Üst/Alt, Artı/Eksi), in the name or
        in a bracket (``Tol (alt)``, ``Tolerance (Upper)``), decide the side:
-       ``tol_plus`` or ``tol_minus``. Words for both sides make the header
+       ``tol_plus`` or ``tol_minus``. Words for both sides inside brackets
+       (``Tol (plus/minus)``, ``Tolerans (artı/eksi)``) are the ``±`` in words:
+       ``tol``. Words for both sides in the name (``Upper/Lower Tol``) or a
+       bracket against the name (``Üst Tolerans (alt)``) make the header
        unrecognised rather than guessed.
     5. Without a side word the signs decide (see ``_sign_marks``): plus and
        minus ``tol``, plus only ``tol_plus``, minus only ``tol_minus``, none ``tol``.
@@ -738,16 +741,21 @@ def _classify_header(raw: Any) -> tuple[Optional[str], bool]:
         if key is None and not _fold(name) and plus and minus:
             return "tol", False  # a header that is only a sign mark, like "+/-"
         return key, False
-    sides = {_side_of_word(match.group(1)), _side_of_word(match.group(3))}
-    for content in brackets:
-        sides |= {_side_of_word(_fold(word)) for word in re.findall(r"[^\W_]+", content)}
-    sides.discard(None)
-    if len(sides) > 1:
-        return None, False
-    if sides:
-        side = sides.pop()
-        return side, (plus or minus) and by_signs != side
-    return by_signs, False
+    named = {_side_of_word(match.group(1)), _side_of_word(match.group(3))} - {None}
+    bracketed = {
+        _side_of_word(_fold(word)) for content in brackets for word in re.findall(r"[^\W_]+", content)
+    } - {None}
+    if len(named) > 1 or (named and bracketed - named):
+        return None, False  # words for both sides around the name: not guessed
+    if named:
+        side = named.pop()
+    elif len(bracketed) > 1:
+        side = "tol"  # both side words in brackets, "(plus/minus)": the ± written in words
+    elif bracketed:
+        side = bracketed.pop()
+    else:
+        return by_signs, False
+    return side, (plus or minus) and by_signs != side
 
 
 def _map_header(raw: Any) -> Optional[str]:
@@ -833,11 +841,11 @@ def parse_specs(
         key, conflict = _classify_header(raw)
         label = _name_text(raw)
         if conflict:
-            side = "upper" if key == "tol_plus" else "lower"
+            side = {"tol_plus": "upper side", "tol_minus": "lower side"}.get(key, "both sides")
             plus, minus = _sign_marks(_lower_header(raw))
             signs = "plus and minus" if plus and minus else ("plus" if plus else "minus")
             warnings.append(
-                f"Column '{label}' in the specification table names the {side} side but carries "
+                f"Column '{label}' in the specification table names the {side} but carries "
                 f"a {signs} sign; the side word was followed and it was read as {key}."
             )
         if key is None:
