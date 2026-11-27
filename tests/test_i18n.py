@@ -34,10 +34,13 @@ TR = catalog_tr.CATALOG
 #: English words that must never appear (as words) in Turkish text. Abbreviations
 #: and names kept in Turkish (Cp, Cpk, Pp, Ppk, PPM, I-MR, Nelson, Western
 #: Electric, Anderson-Darling, sigma, USL, LSL, ...) are not on the list.
+#: The first line is the plan's list; the second adds the English names of the
+#: capability categories, which enter the headline through a placeholder.
 BANNED_WORDS = (
     "the", "is", "are", "of", "and", "with", "from", "for", "does", "this", "that",
     "process", "stable", "unstable", "capable", "subgroup", "reading", "upper",
     "lower", "only", "rules",
+    "inadequate", "marginal", "excellent", "undefined",
 )
 BANNED_RE = re.compile(r"\b(" + "|".join(BANNED_WORDS) + r")\b", re.IGNORECASE)
 
@@ -187,3 +190,46 @@ class TestNumbers:
     def test_fmt_pct_matches_the_old_arithmetic(self, x: float) -> None:
         assert fmt_pct(x, 0) == f"{x * 100:.0f}%"
         assert fmt_pct(1 - x, 0) == f"{100 * (1 - x):.0f}%"
+
+
+# ---------------------------------------------------------------------------
+# Placeholder roles: a number sits next to its own label in both languages
+# ---------------------------------------------------------------------------
+_INDEX_LABEL = re.compile(r"\b(Cpk|Cp|Ppk|Pp)\b")
+
+#: Placeholder -> regex the text right before it (since the previous
+#: placeholder) must end with, per language. Index placeholders are handled by
+#: the "last index name before it" rule instead.
+_LEAD_IN = {
+    "r1": {"en": r"r1 = $", "tr": r"r1 = $"},
+    "bound": {"en": r"\+/-$", "tr": r"±$"},
+    "min_n": {"en": r"\(< $", "tr": r"\(< $"},
+}
+_INDEX_PLACEHOLDERS = {"cp": "Cp", "cpk": "Cpk", "ppk": "Ppk", "pp": "Pp"}
+
+
+def _segments(template: str) -> list[tuple[str, str]]:
+    """(text since the previous placeholder, placeholder) for every placeholder, in order."""
+    out, lead = [], ""
+    for literal, field, _, _ in _FORMATTER.parse(template):
+        lead += literal
+        if field is not None:
+            out.append((lead, field))
+            lead = ""
+    return out
+
+
+@pytest.mark.parametrize("lang", LANGS)
+@pytest.mark.parametrize("key", sorted(EN))
+def test_index_values_sit_next_to_their_label(key: str, lang: str) -> None:
+    """``Cpk ({cp})`` or ``r1 = {bound}`` would put a true number under a wrong name."""
+    template = (EN if lang == "en" else TR)[key]
+    fields = [field for _, field in _segments(template)]
+    for lead, field in _segments(template):
+        if field in _INDEX_PLACEHOLDERS:
+            labels = _INDEX_LABEL.findall(lead)
+            assert labels and labels[-1] == _INDEX_PLACEHOLDERS[field], (key, lang, field, lead)
+        elif field in _LEAD_IN:
+            assert re.search(_LEAD_IN[field][lang], lead), (key, lang, field, lead)
+    if "lower" in fields and "upper" in fields:
+        assert fields.index("lower") < fields.index("upper"), (key, lang)

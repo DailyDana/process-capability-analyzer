@@ -23,7 +23,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from app.i18n import catalog_tr
+from app.i18n import catalog_en, catalog_tr
 from app.services.analysis import AnalysisRequest, ChartKind, PhaseSummary, make_spec, run_analysis
 from app.services.data_loader import build_subgroups
 from app.services.study import CharacteristicSpec, StudyOptions, StudyStatus, run_study
@@ -31,6 +31,7 @@ from tests.golden_scenarios import SCENARIOS
 from tests.test_i18n import BANNED_RE
 
 TR = catalog_tr.CATALOG
+EN = catalog_en.CATALOG
 _FORMATTER = string.Formatter()
 
 
@@ -90,6 +91,62 @@ def numbers(text: str) -> list[str]:
 
 def assert_turkish(text: str) -> None:
     assert not BANNED_RE.search(text), (BANNED_RE.findall(text), text)
+
+
+# ---------------------------------------------------------------------------
+# What each placeholder holds: the same value, in the same role, in both languages
+# ---------------------------------------------------------------------------
+def _named_regex(template: str) -> "re.Pattern[str]":
+    """The template as a regex with one named group per placeholder (repeats back-referenced)."""
+    parts, seen = [], set()
+    for literal, field, _, _ in _FORMATTER.parse(template):
+        parts.append(re.escape(literal))
+        if field is not None:
+            parts.append(f"(?P={field})" if field in seen else f"(?P<{field}>.+?)")
+            seen.add(field)
+    return re.compile("".join(parts), re.DOTALL)
+
+
+_NAMED = {lang: {k: _named_regex(v) for k, v in cat.items()} for lang, cat in (("en", EN), ("tr", TR))}
+_SIGNED = re.compile(r"(?<![\w.,])(-?\d+(?:[.,]\d+)?(?:e[+-]?\d+)?|[+-]?inf\b)")
+
+#: English values of the embedded fragments that differ in Turkish (category
+#: names, side names, ...): none of them may fill a placeholder of a Turkish text.
+ENGLISH_FRAGMENTS = {EN[k] for k in EN if k.startswith("term.") and EN[k] != TR[k]}
+
+
+def signed_numbers(text: str) -> list[str]:
+    """The numbers of a text in order, with their sign, decimal comma read as a point."""
+    return [m.replace(",", ".") for m in _SIGNED.findall(text)]
+
+
+def assert_same_bindings(en_text: str, tr_text: str) -> None:
+    """Both texts come from the same key and every placeholder carries the same numbers.
+
+    The texts are matched against the key's English and Turkish templates with
+    one named group per placeholder; the numbers captured for ``{cpk}`` in
+    English must be those captured for ``{cpk}`` in Turkish (in order, with
+    sign), whatever the word order of the Turkish sentence. A Turkish value may
+    not be an English fragment (``excellent``, ``upper (USL only)``).
+    """
+    problems = []
+    for key in sorted(turkish_keys(tr_text)):
+        en_m = _NAMED["en"][key].fullmatch(en_text)
+        tr_m = _NAMED["tr"][key].fullmatch(tr_text)
+        if en_m is None or tr_m is None:
+            problems.append((key, "template does not match"))
+            continue
+        en_vals, tr_vals = en_m.groupdict(), tr_m.groupdict()
+        wrong = {
+            name: (en_vals[name], tr_vals[name])
+            for name in en_vals
+            if signed_numbers(en_vals[name]) != signed_numbers(tr_vals[name])
+        }
+        leaked = {name: v for name, v in tr_vals.items() if v.strip() in ENGLISH_FRAGMENTS}
+        if not wrong and not leaked:
+            return
+        problems.append((key, wrong, leaked))
+    raise AssertionError(f"placeholders bound differently: {problems}\nEN: {en_text}\nTR: {tr_text}")
 
 
 # ---------------------------------------------------------------------------
@@ -223,8 +280,12 @@ class TestTurkishTexts:
     @pytest.mark.parametrize("name", sorted(CASES))
     def test_same_numbers_as_english(self, runs, name: str) -> None:
         _, en, tr = runs[name]
+        request = runs[name][0]
+        allowed = english_pass_through(request)
         for en_text, tr_text in _pairs(en, tr):
             assert numbers(tr_text) == numbers(en_text), (en_text, tr_text)
+            if tr_text not in allowed:
+                assert_same_bindings(en_text, tr_text)
 
     @pytest.mark.parametrize("name", sorted(CASES))
     def test_no_english_words(self, runs, name: str) -> None:
@@ -378,6 +439,7 @@ class TestStudy:
             key = turkish_key(b.outcome.error)
             assert key.startswith(("study.err.", "analysis.err.")), (a.spec.name, key)
             assert numbers(b.outcome.error) == numbers(a.outcome.error)
+            assert_same_bindings(a.outcome.error, b.outcome.error)
             assert_turkish(b.outcome.error)
 
     def test_every_study_reason_is_covered(self, studies) -> None:
