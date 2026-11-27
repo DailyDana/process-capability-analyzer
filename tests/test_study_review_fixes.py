@@ -610,3 +610,32 @@ class TestCoverAndNames:
         study = run_study(frame, [CharacteristicSpec(None, lsl=9.9, usl=10.1)])
         assert summary_table(study)[1][0][1] == "(unnamed)"
         assert summary_rows(study)[0]["name"] == ""
+
+
+class TestAfterReview:
+    """Two cases found after the first pass: they were analysed before this wave."""
+
+    @pytest.mark.parametrize("header,value", [("Tolerans (Tolerance)", "0,1"),
+                                              ("Tolerance (symmetric)", "0,1"),
+                                              ("Nominal (Hedef)", "10"), ("Nominal (target)", "10")])
+    def test_alias_words_in_a_bracket_are_not_a_unit(self, header, value):
+        si = _with_specs(f"characteristic;lsl;usl;{header};unit;n\nA;9,9;10,1;{value};mm;1\n")
+        assert si.specs[0].error is None
+        assert (si.specs[0].lsl, si.specs[0].usl) == (9.9, 10.1)
+
+    def test_formula_with_a_stored_empty_text_result_is_a_blank_limit(self):
+        import re
+        import zipfile
+        blob = _xlsx({"Data": _formula_data(), "Specs": _formula_specs('=IF(1=1,"","")')})
+        out = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(blob)) as src, zipfile.ZipFile(out, "w") as dst:
+            for info in src.infolist():
+                content = src.read(info.filename)
+                if info.filename.startswith("xl/worksheets/"):
+                    # what Excel saves for a formula whose result is "" (t="str", empty value)
+                    content = re.sub(rb'<c r="C2"[^>]*>(<f>[^<]*</f>)(<v>\s*</v>|<v\s*/>)?</c>',
+                                     lambda m: b'<c r="C2" t="str">' + m.group(1) + b"<v></v></c>",
+                                     content)
+                dst.writestr(info, content)
+        si = load_study(out.getvalue(), "e.xlsx")
+        assert si.specs[0].error is None and si.specs[0].usl is None and si.specs[0].lsl == 9.9

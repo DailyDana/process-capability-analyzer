@@ -308,7 +308,9 @@ def _open_workbook(raw: bytes, label: str, *, formulas: bool = False):
         raise ValueError(f"{label} could not be opened as an Excel workbook ({exc}).") from None
 
 
-def _excel_grid(book, sheet: str, label: str, *, formulas: bool = False) -> _Grid:
+def _excel_grid(
+    book, sheet: str, label: str, *, formulas: bool = False, typed: bool = False
+) -> _Grid:
     """Cells of one sheet, row by row, stopping as soon as a size limit is passed.
 
     The size the file declares for the sheet (its ``<dimension>``) is not
@@ -320,7 +322,10 @@ def _excel_grid(book, sheet: str, label: str, *, formulas: bool = False) -> _Gri
 
     With ``formulas`` (a workbook opened with ``formulas=True``) a cell is
     True when it holds a formula (by its cell type, so text that only starts
-    with ``=`` is not one) and None otherwise.
+    with ``=`` is not one) and None otherwise. With ``typed`` an empty text the
+    file stores as a formula's result (``=IF(..,"",..)`` saved by Excel) is kept
+    as a blank :class:`_StoredText` instead of None, so it is not mistaken for a
+    formula without a stored value.
     """
     rows: list[list[Any]] = []
     numbers_: list[int] = []
@@ -329,7 +334,7 @@ def _excel_grid(book, sheet: str, label: str, *, formulas: bool = False) -> _Gri
         worksheet = book[sheet]
         worksheet.reset_dimensions()
         for number, raw_row in enumerate(
-            worksheet.iter_rows(min_row=1, values_only=not formulas), 1
+            worksheet.iter_rows(min_row=1, values_only=not (formulas or typed)), 1
         ):
             total += len(raw_row)
             if total > MAX_CELLS:
@@ -341,6 +346,12 @@ def _excel_grid(book, sheet: str, label: str, *, formulas: bool = False) -> _Gri
                 raise ValueError(f"{label} has more than {MAX_ROWS} rows.")
             if formulas:
                 row = [True if getattr(c, "data_type", None) == "f" else None for c in raw_row]
+            elif typed:
+                row = [
+                    (_StoredText("") if getattr(c, "data_type", None) == "str" else None)
+                    if _is_blank(c.value) else c.value
+                    for c in raw_row
+                ]
             else:
                 row = [None if _is_blank(v) else v for v in raw_row]
             while row and row[-1] is None:
@@ -354,6 +365,10 @@ def _excel_grid(book, sheet: str, label: str, *, formulas: bool = False) -> _Gri
     except Exception as exc:  # noqa: BLE001
         raise ValueError(f"Could not read {label}: {exc}") from None
     return _Grid(rows=rows, numbers=numbers_)
+
+
+class _StoredText(str):
+    """An empty text stored in the file as a cell's value: a blank cell, but a stored one."""
 
 
 class _UnsavedFormula(str):
@@ -381,6 +396,7 @@ def _mark_unsaved_formulas(grid: _Grid, raw: bytes, sheet: str, label: str) -> N
             break
         for j, is_formula in enumerate(row):
             if is_formula and (j >= len(grid.rows[i]) or grid.rows[i][j] is None):
+                # None: nothing stored (an empty stored text is a _StoredText, see typed)
                 grid.rows[i].extend([None] * (j + 1 - len(grid.rows[i])))
                 grid.rows[i][j] = _UnsavedFormula("")
 
@@ -1060,9 +1076,12 @@ def _classify_header(raw: Any) -> HeaderMatch:
     return HeaderMatch(side, conflict=(plus or minus) and by_signs != side)
 
 
-#: Words in a header bracket that are not a unit: side words and fillers (``(+ only)``, ``(+ve)``).
-_NOT_UNIT_WORDS = frozenset(_fold(w) for w in _UPPER_WORDS + _LOWER_WORDS + (
-    "only", "ve", "sadece", "yalnız",
+#: Words in a header bracket that are not a unit: side words, fillers (``(+ only)``,
+#: ``(+ve)``), the names of the column itself (``Tolerans (Tolerance)``, ``Nominal (Hedef)``)
+#: and "symmetric". Any other word in a bracket is taken as a unit.
+_NOT_UNIT_WORDS = frozenset(_fold(w) for w in _UPPER_WORDS + _LOWER_WORDS + _TOLERANCE_WORDS + (
+    "only", "ve", "sadece", "yalnız", "nominal", "hedef", "target", "symmetric", "symmetrical",
+    "simetrik", "bilateral",
 ))
 _UNIT_EDGE = "".join(_HEADER_PLUS | _HEADER_MINUS) + "±/,;: \t"
 #: Units that make a tolerance relative to the nominal, not a deviation in the
@@ -1593,7 +1612,7 @@ def _load_study(
                         f"'{specs_sheet}' or give the specification table as a separate file."
                     )
                 spec_label = f"sheet '{spec_name}' of {label}"
-                spec_grid = _excel_grid(book, spec_name, spec_label)
+                spec_grid = _excel_grid(book, spec_name, spec_label, typed=True)
                 spec_source = (data, spec_name)
         finally:
             book.close()
@@ -1629,7 +1648,7 @@ def _load_study(
                 if chosen is None:
                     raise ValueError(f"{spec_label} has no sheets.")
                 spec_label = f"sheet '{chosen}' of {spec_label}"
-                spec_grid = _excel_grid(spec_book, chosen, spec_label)
+                spec_grid = _excel_grid(spec_book, chosen, spec_label, typed=True)
             finally:
                 spec_book.close()
             spec_source = (specs_data, chosen)
