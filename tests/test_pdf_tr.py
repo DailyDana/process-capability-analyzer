@@ -9,12 +9,13 @@ and must not change; these tests check the Turkish side:
 * the same numbers in both languages (Cp, Cpk, Pp, Ppk, warnings, notes);
 * the free texts of the calculation layers (``src.*``, ``warn.*``) are all
   recognised, so none of them is left in English;
-* the study report;
+* the study report and the command line with ``--lang tr``;
 * untrusted text stays text inside the catalogue's sentences.
 """
 
 from __future__ import annotations
 
+import csv
 import dataclasses
 import io
 import re
@@ -30,6 +31,7 @@ from reportlab.lib.units import mm
 
 from app.capability.guards import Severity as GuardSeverity
 from app.charts import render as chart_render
+from app.cli import EXIT_PARTIAL, main
 from app.data.models import DataRegime
 from app.data.validation import clean_numeric_detailed
 from app.i18n import catalog_en, has_key, t
@@ -588,6 +590,50 @@ class TestStudyReport:
         for literal in ("<b>Çap</b> & {x}", "Boy {0} %s", "<i>mm</i>", "{missing}",
                         "<b>T</b> {t}", "<font color='red'>w</font>", "a&b.csv"):
             assert literal in text, literal
+
+
+# ---------------------------------------------------------------------------
+# (e) Command line
+# ---------------------------------------------------------------------------
+class TestCommandLine:
+    def _run(self, tmp_path, capsys, lang):
+        out = tmp_path / f"r_{lang}.pdf"
+        summary = tmp_path / f"s_{lang}.csv"
+        code = main(["study", str(WORKBOOK), "--out", str(out), "--summary", str(summary),
+                     "--lang", lang])
+        captured = capsys.readouterr()
+        rows = list(csv.reader(io.StringIO(summary.read_bytes().decode("utf-8-sig"))))
+        return code, captured, out, rows
+
+    def test_turkish_console_and_report(self, tmp_path, capsys) -> None:
+        code_en, en, _, csv_en = self._run(tmp_path, capsys, "en")
+        code_tr, tr, out, csv_tr = self._run(tmp_path, capsys, "tr")
+        assert code_en == code_tr == EXIT_PARTIAL
+        header = tr.out.splitlines()[0].split()
+        assert header[:3] == ["#", "Karakteristik", "Birim"] and "Durum" in header
+        assert "Analiz edilemedi" in tr.out and "Kararsız" in tr.out and "Yeterli" in tr.out
+        assert t("cli.report", "tr", path="").strip() in tr.out
+        assert "karakteristik analiz ediliyor" in tr.err
+        assert "Toplam 7 karakteristikten 1 tanesi analiz edilemedi" in tr.err
+        first = PdfReader(str(out)).pages[0].extract_text()
+        assert "Yetersiz" in first and "Sayfa 1" in first
+        # The CSV is for machines: the same in both languages, except the free
+        # text of a failure reason, which the study writes in its language.
+        assert csv_en[0] == csv_tr[0]
+        note = csv_en[0].index("note")
+        for e, r in zip(csv_en, csv_tr):
+            assert e[:note] + e[note + 1:] == r[:note] + r[note + 1:]
+
+    def test_unknown_language_is_a_usage_error(self, tmp_path, capsys) -> None:
+        code = main(["study", str(WORKBOOK), "--out", str(tmp_path / "r.pdf"), "--lang", "de"])
+        assert code == 2
+        assert "--lang" in capsys.readouterr().err
+
+    def test_english_is_the_default(self, tmp_path, capsys) -> None:
+        code = main(["study", str(WORKBOOK), "--out", str(tmp_path / "r.pdf"), "--quiet"])
+        assert code == EXIT_PARTIAL
+        first = PdfReader(str(tmp_path / "r.pdf")).pages[0].extract_text()
+        assert "Not analysed" in first and "Page 1" in first
 
 
 # ---------------------------------------------------------------------------

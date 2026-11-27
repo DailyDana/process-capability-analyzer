@@ -67,6 +67,9 @@
   exclusion notes, chart titles, axes and legend) are translated in the report
   layer. The calculations appendix and the bibliography stay in English. The
   English reports are unchanged.
+- **`--lang {en,tr}`** for `spc-analyzer study`: the report and the printed
+  summary in that language; the CSV summary keeps its columns, status codes and
+  decimal point (only a failure reason follows the language).
 
 ## 0.5.0 (2026-11-20)
 

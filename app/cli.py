@@ -20,6 +20,10 @@ Exit codes:
 * :data:`EXIT_INTERRUPTED` (130): stopped with Ctrl+C (one line, no traceback),
   also while the libraries are still loading.
 
+``--lang`` (``en`` or ``tr``, checked by argparse) is the language of the
+report, of the summary table and of the progress and result lines printed
+here. Error messages, warnings and notes stay in English.
+
 Nothing is half written: outputs go to a temporary file first and replace the
 target only when complete.
 
@@ -56,6 +60,7 @@ try:
     from pathlib import Path
     from typing import Callable, Optional, Sequence, TextIO
 
+    from app.i18n import DEFAULT_LANG, LANGS, t
     from app.reporting.pdf_report import clean_text, clip_text
     from app.reporting.study_pdf import (
         SUMMARY_KEYS,
@@ -504,6 +509,11 @@ def build_parser() -> argparse.ArgumentParser:
     study.add_argument("--part-id", metavar="TEXT", help="part number on the cover")
     study.add_argument("--customer", metavar="TEXT", help="customer on the cover")
     study.add_argument("--prepared-by", metavar="TEXT", help="author on the cover")
+    study.add_argument("--lang", choices=list(LANGS), default=DEFAULT_LANG,
+                       help="language of the report and of the summary printed here "
+                            "(default: %(default)s). The CSV summary keeps its columns, "
+                            "status codes and decimal point; error messages and the "
+                            "loader's notes stay in English")
     study.add_argument("--calculations", action="store_true",
                        help="add each characteristic's calculations table")
     study.add_argument("--quiet", action="store_true",
@@ -561,23 +571,25 @@ def _run_study_command(args: argparse.Namespace) -> int:
     if not study_input.ok or study_input.frame is None:
         raise CliError(console_text(study_input.error or "The study could not be read."))
 
+    lang = args.lang
     options = StudyOptions(
         subgroup_size=args.subgroup_size,
         rule_set=RuleSet(args.rules),
         time_ordered=not args.unordered,
+        lang=lang,
     )
     meta = StudyMeta(title=args.title, part_id=args.part_id, customer=args.customer,
                      prepared_by=args.prepared_by)
     if not args.quiet:
         k = len(study_input.specs)
-        _err(f"Analysing {k} characteristic{'s' if k != 1 else ''} and writing the report…")
+        _err(t("cli.progress.one" if k == 1 else "cli.progress.many", lang, k=k))
 
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         study = run_study(study_input.frame, study_input.specs, options,
                           source_name=study_input.source_name or data_path.name)
         pdf = build_study_pdf_bytes(study, meta, include_calculations=args.calculations,
-                                    warnings=study_input.warnings)
+                                    warnings=study_input.warnings, lang=lang)
     _report_caught(caught, args.quiet)
 
     # The summary bytes are made before anything is written, so a problem there
@@ -592,21 +604,20 @@ def _run_study_command(args: argparse.Namespace) -> int:
                            f"'{console_path(out_path.resolve())}'.") from None
 
     if not args.quiet:
-        header, rows = summary_table(study)
+        header, rows = summary_table(study, lang)
         for line in format_table(header, rows):
             _out(line)
         _out("")
-        _out(f"Report:  {console_path(out_path.resolve())}")
+        _out(t("cli.report", lang, path=console_path(out_path.resolve())))
         if summary_path is not None:
-            _out(f"Summary: {console_path(summary_path.resolve())}")
+            _out(t("cli.summary", lang, path=console_path(summary_path.resolve())))
 
     failed = sum(1 for r in study.results if r.status is StudyStatus.FAILED)
     if not study.ok and not failed:   # nothing to analyse: a report, but not a success
         _err(console_text(study.error or "Nothing could be analysed."))
         return EXIT_PARTIAL
     if failed:
-        _err(f"{failed} of {len(study.results)} characteristic(s) could not be analysed; "
-             "the report lists the reasons.")
+        _err(t("cli.failed", lang, failed=failed, total=len(study.results)))
         return EXIT_PARTIAL
     return EXIT_OK
 
