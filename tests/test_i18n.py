@@ -1,0 +1,188 @@
+"""The message catalogue: both languages complete, consistent and well formed.
+
+The English catalogue is the original wording (frozen by the golden files);
+the Turkish one must offer the same keys with the same placeholders, contain
+no English words, and use the decimal comma. Number formatting is checked
+against Python's own ``format`` so the English output cannot drift.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+import string
+
+import pytest
+
+from app import i18n
+from app.i18n import (
+    DEFAULT_LANG,
+    LANGS,
+    catalog_en,
+    catalog_tr,
+    check_lang,
+    fmt_num,
+    fmt_pct,
+    fmt_spec,
+    has_key,
+    t,
+)
+
+EN = catalog_en.CATALOG
+TR = catalog_tr.CATALOG
+
+#: English words that must never appear (as words) in Turkish text. Abbreviations
+#: and names kept in Turkish (Cp, Cpk, Pp, Ppk, PPM, I-MR, Nelson, Western
+#: Electric, Anderson-Darling, sigma, USL, LSL, ...) are not on the list.
+BANNED_WORDS = (
+    "the", "is", "are", "of", "and", "with", "from", "for", "does", "this", "that",
+    "process", "stable", "unstable", "capable", "subgroup", "reading", "upper",
+    "lower", "only", "rules",
+)
+BANNED_RE = re.compile(r"\b(" + "|".join(BANNED_WORDS) + r")\b", re.IGNORECASE)
+
+_FORMATTER = string.Formatter()
+
+
+def placeholders(template: str) -> set[str]:
+    return {field for _, field, _, _ in _FORMATTER.parse(template) if field is not None}
+
+
+def literal_text(template: str) -> str:
+    return "".join(literal for literal, _, _, _ in _FORMATTER.parse(template))
+
+
+class TestCatalogues:
+    def test_languages(self) -> None:
+        assert LANGS == ("en", "tr")
+        assert DEFAULT_LANG == "en"
+
+    def test_same_keys(self) -> None:
+        assert set(EN) == set(TR), (sorted(set(EN) - set(TR)), sorted(set(TR) - set(EN)))
+
+    @pytest.mark.parametrize("key", sorted(EN))
+    def test_same_placeholders(self, key: str) -> None:
+        assert placeholders(EN[key]) == placeholders(TR[key]), key
+
+    @pytest.mark.parametrize("key", sorted(EN))
+    def test_placeholders_are_named(self, key: str) -> None:
+        for template in (EN[key], TR[key]):
+            for field in placeholders(template):
+                assert field.isidentifier(), (key, field)
+
+    @pytest.mark.parametrize("lang", LANGS)
+    def test_no_empty_values(self, lang: str) -> None:
+        catalog = EN if lang == "en" else TR
+        empty = [k for k, v in catalog.items() if not isinstance(v, str) or not v.strip()]
+        assert not empty
+
+    def test_turkish_has_no_english_words(self) -> None:
+        hits = {
+            key: BANNED_RE.findall(literal_text(value))
+            for key, value in TR.items()
+            if BANNED_RE.search(literal_text(value))
+        }
+        assert not hits
+
+    def test_turkish_uses_the_decimal_comma(self) -> None:
+        dotted = [k for k, v in TR.items() if re.search(r"\d\.\d", literal_text(v))]
+        assert not dotted
+
+    def test_turkish_differs_from_english(self) -> None:
+        # Fragments that are the same in both languages (abbreviations, names).
+        same_by_design = {
+            "term.limit.lsl", "term.limit.usl", "term.limit.nominal", "term.chart.imr",
+            "phase.left_out_item",
+        }
+        same = [k for k in EN if EN[k] == TR[k] and k not in same_by_design]
+        assert not same
+
+
+class TestLookup:
+    def test_default_language_is_english(self) -> None:
+        assert t("analysis.err.non_finite") == EN["analysis.err.non_finite"]
+
+    def test_parameters_are_filled_in(self) -> None:
+        assert t("study.err.column_missing", "en", name="Çap") == "Column 'Çap' was not found in the data."
+        assert t("study.err.column_missing", "tr", name="Çap") == "'Çap' sütunu veride bulunamadı."
+
+    def test_braces_in_parameters_are_not_reinterpreted(self) -> None:
+        assert t("study.err.duplicate", "en", name="{x}") == "Duplicate characteristic '{x}'."
+
+    def test_unknown_key(self) -> None:
+        with pytest.raises(KeyError):
+            t("no.such.key")
+        with pytest.raises(KeyError):
+            t("no.such.key", "tr")
+
+    def test_missing_parameter(self) -> None:
+        with pytest.raises(KeyError):
+            t("study.err.column_missing", "en")
+
+    @pytest.mark.parametrize("bad", ["de", "EN", "", None])
+    def test_unknown_language(self, bad) -> None:
+        with pytest.raises(ValueError):
+            t("analysis.err.non_finite", bad)
+        with pytest.raises(ValueError):
+            check_lang(bad)
+        with pytest.raises(ValueError):
+            fmt_num(1.0, 2, bad)
+        with pytest.raises(ValueError):
+            fmt_spec(1.0, ".3g", bad)
+        with pytest.raises(ValueError):
+            fmt_pct(0.5, 0, bad)
+
+    def test_check_lang_returns_the_language(self) -> None:
+        assert [check_lang(lang) for lang in LANGS] == list(LANGS)
+
+    def test_has_key(self) -> None:
+        assert has_key("concl.process_stable")
+        assert not has_key("concl.no_such_code")
+
+    def test_no_language_state(self) -> None:
+        """A Turkish call leaves nothing behind: the next default call is English."""
+        t("concl.process_stable", "tr")
+        fmt_spec(1.5, ".3g", "tr")
+        assert t("concl.process_stable") == EN["concl.process_stable"]
+        assert fmt_spec(1.5, ".3g") == "1.5"
+        state = {
+            name for name, value in vars(i18n).items()
+            if not name.startswith("__") and isinstance(value, (str, list, dict, set))
+        }
+        # The only data the module holds: the default and the read-only catalogues.
+        assert state == {"DEFAULT_LANG", "_CATALOGS"}, state
+        assert tuple(i18n._CATALOGS) == LANGS
+
+
+class TestNumbers:
+    def test_fmt_num(self) -> None:
+        assert fmt_num(1.33, 4) == "1.3300"
+        assert fmt_num(1.33, 4, "tr") == "1,3300"
+        assert fmt_num(-0.5, 2, "tr") == "-0,50"
+        assert fmt_num(12345.678, 2, "tr") == "12345,68"  # no thousands separator
+        assert fmt_num(7.0, 0, "tr") == "7"
+
+    @pytest.mark.parametrize("spec", [".3g", "g", ".3f", ".0f"])
+    @pytest.mark.parametrize("x", [0.0, 1.0, 1.33, -0.6512, 1234.5, 1.0e-7, 98765432.1, 2.5])
+    def test_fmt_spec_english_is_format(self, x: float, spec: str) -> None:
+        assert fmt_spec(x, spec) == format(x, spec)
+        assert fmt_spec(x, spec, "tr") == format(x, spec).replace(".", ",")
+
+    def test_fmt_spec_examples(self) -> None:
+        assert fmt_spec(1.33, ".3g", "tr") == "1,33"
+        assert fmt_spec(1234.5, ".2g", "tr") == "1,2e+03"
+        assert fmt_spec(None, ".3g") == "n/a"
+        assert fmt_spec(None, ".3g", "tr") == TR["term.na"]
+        assert fmt_spec(math.inf, ".3g", "tr") == "inf"
+        assert fmt_spec(-math.inf, ".3g", "tr") == "-inf"
+
+    def test_fmt_pct(self) -> None:
+        assert fmt_pct(0.15) == "15%"
+        assert fmt_pct(0.15, 0, "tr") == "%15"
+        assert fmt_pct(0.955, 1, "tr") == "%95,5"
+        assert fmt_pct(0.95, 0, "en") == "95%"
+
+    @pytest.mark.parametrize("x", [0.05, 0.1, 0.55, 0.8222, 0.95, 0.24537])
+    def test_fmt_pct_matches_the_old_arithmetic(self, x: float) -> None:
+        assert fmt_pct(x, 0) == f"{x * 100:.0f}%"
+        assert fmt_pct(1 - x, 0) == f"{100 * (1 - x):.0f}%"

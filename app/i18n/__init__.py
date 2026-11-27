@@ -26,7 +26,7 @@ from __future__ import annotations
 from math import isinf
 from typing import Mapping, Optional
 
-from app.i18n import catalog_en
+from app.i18n import catalog_en, catalog_tr
 
 __all__ = [
     "LANGS",
@@ -39,11 +39,12 @@ __all__ = [
     "fmt_pct",
 ]
 
-LANGS: tuple[str, ...] = ("en",)
+LANGS: tuple[str, ...] = ("en", "tr")
 DEFAULT_LANG = "en"
 
 _CATALOGS: Mapping[str, Mapping[str, str]] = {
     "en": catalog_en.CATALOG,
+    "tr": catalog_tr.CATALOG,
 }
 
 
