@@ -170,12 +170,19 @@ def _shown_name(name: str) -> str:
 
 
 def _note(result: "CharacteristicResult") -> str:
+    """The failure reason; else left-out subgroups and a small sample (decision F5), joined."""
     if _status(result) == "failed":
         return result.outcome.error or ""
+    parts = []
     if result.dropped_subgroups:
         k = len(result.dropped_subgroups)
-        return f"{k} incomplete subgroup{'s' if k != 1 else ''} left out"
-    return ""
+        parts.append(f"{k} incomplete subgroup{'s' if k != 1 else ''} left out")
+    capability = result.outcome.capability
+    if capability is not None and any(
+        getattr(w, "code", None) == "small_sample" for w in capability.warnings
+    ):
+        parts.append(f"small sample (n = {result.outcome.n_used})")
+    return "; ".join(parts)
 
 
 def summary_rows(study: "StudyOutcome") -> list[dict[str, object]]:
@@ -185,8 +192,8 @@ def summary_rows(study: "StudyOutcome") -> list[dict[str, object]]:
     ``unit`` (``""`` if none), ``n`` (observations analysed), ``chart`` (the
     report's chart label, ``""`` when not analysed), ``stable`` (None when not
     assessed), ``cp``/``cpk``/``pp``/``ppk`` (unformatted floats or None),
-    ``status`` (``StudyStatus.value``) and ``note`` (the failure reason, a
-    remark about left-out subgroups, or ``""``). Texts are as given, not
+    ``status`` (``StudyStatus.value``) and ``note`` (the failure reason, or
+    remarks about left-out subgroups and a small sample, or ``""``). Texts are as given, not
     cleaned for display.
     """
     rows: list[dict[str, object]] = []
@@ -215,6 +222,14 @@ def summary_rows(study: "StudyOutcome") -> list[dict[str, object]]:
     return rows
 
 
+def _index_text(value: object) -> str:
+    """An index with 3 decimals and no thousands separator, as the PDF prints it (F6)."""
+    text = _num(value, 3)
+    if value is None or isinstance(value, bool) or text in (NA, "NaN", "+inf", "-inf"):
+        return text
+    return format(float(value), ".3f")
+
+
 def _yes_no(value: Optional[bool]) -> str:
     return NA if value is None else ("yes" if value else "no")
 
@@ -226,7 +241,7 @@ def _status_label(status: str) -> str:
 def summary_table(study: "StudyOutcome") -> tuple[list[str], list[list[str]]]:
     """The summary as display text: header and one row of strings per characteristic.
 
-    Indices with 3 decimals, missing values ``n/a``, non-finite ones ``+inf``,
+    Indices with 3 decimals and no thousands separator, missing values ``n/a``, non-finite ones ``+inf``,
     ``-inf`` or ``NaN``; texts cleaned (line breaks and control characters
     visible) and clipped; an empty name shows as :data:`UNNAMED`. The PDF and
     the console print this same table (the PDF lists the notes under it).
@@ -240,10 +255,10 @@ def summary_table(study: "StudyOutcome") -> tuple[list[str], list[list[str]]]:
             NA if row["n"] is None else str(row["n"]),
             cell_text(row["chart"]),
             _yes_no(row["stable"]),
-            _num(row["cp"], 3),
-            _num(row["cpk"], 3),
-            _num(row["pp"], 3),
-            _num(row["ppk"], 3),
+            _index_text(row["cp"]),
+            _index_text(row["cpk"]),
+            _index_text(row["pp"]),
+            _index_text(row["ppk"]),
             cell_text(_status_label(str(row["status"]))),
             cell_text(row["note"], SUMMARY_NOTE_LIMIT),
         ])

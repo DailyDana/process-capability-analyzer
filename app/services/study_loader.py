@@ -1664,16 +1664,17 @@ def _scale_warnings(frame: pd.DataFrame, specs: tuple[CharacteristicSpec, ...]) 
     """
     positions: dict[str, list[int]] = {}
     for position, column in enumerate(frame.columns):
-        positions.setdefault(str(column).strip(), []).append(position)
+        positions.setdefault(_name_key(column), []).append(position)
     out: list[str] = []
     seen: set[str] = set()
     for spec in specs:
         name = str(spec.name).strip()
-        first = name not in seen
-        seen.add(name)
-        if not first or spec.error or len(positions.get(name, [])) != 1:
+        key = _name_key(name)
+        first = key not in seen
+        seen.add(key)
+        if not first or spec.error or len(positions.get(key, [])) != 1:
             continue
-        median = _column_median(frame, positions[name][0])
+        median = _column_median(frame, positions[key][0])
         if median is None or median == 0:
             continue
         lsl, usl = spec.lsl, spec.usl

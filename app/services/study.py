@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import math
 import numbers
+import unicodedata
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Optional, Sequence
@@ -328,10 +329,16 @@ def _resolve_design(spec: CharacteristicSpec, options: StudyOptions) -> tuple[Ch
     return kind, size, ""
 
 
+def _match_key(name: Any) -> str:
+    """A name for matching a specification to a data column: NFC (a decomposed ``ç`` is
+    ``ç``), stripped."""
+    return unicodedata.normalize("NFC", str(name)).strip()
+
+
 def _column_positions(frame: pd.DataFrame) -> dict[str, list[int]]:
     positions: dict[str, list[int]] = {}
     for pos, col in enumerate(frame.columns):
-        positions.setdefault(str(col).strip(), []).append(pos)
+        positions.setdefault(_match_key(col), []).append(pos)
     return positions
 
 
@@ -344,13 +351,14 @@ def _analyse_one(
     source_name: str,
 ) -> CharacteristicResult:
     name = str(spec.name).strip()
+    key = _match_key(spec.name)
     kind, size, design_error = _resolve_design(spec, options)
 
     def fail(message: str, **extra) -> CharacteristicResult:
         return _failed(spec, message, chart_kind=kind, subgroup_size=size, **extra)
 
-    duplicate = name in seen
-    seen.add(name)
+    duplicate = key in seen
+    seen.add(key)
     if spec.error:
         return fail(spec.error)
     if duplicate:
@@ -376,7 +384,7 @@ def _analyse_one(
         return fail(f"The specification of '{name}' is not valid: {exc}")
     if errors or limits is None:
         return fail(" ".join(errors) or f"The specification of '{name}' is not valid.")
-    columns = positions.get(name, [])
+    columns = positions.get(key, [])
     if not columns:
         return fail(f"Column '{name}' was not found in the data.")
     if len(columns) > 1:
@@ -462,8 +470,8 @@ def run_study(
 ) -> StudyOutcome:
     """Analyse every specified characteristic of ``frame``.
 
-    Data columns match specification names after ``str(...).strip()`` on both
-    sides. ``ok`` is ``False`` only when there is no specification or no
+    Data columns match specification names after ``str(...).strip()`` and NFC
+    normalisation on both sides. ``ok`` is ``False`` only when there is no specification or no
     characteristic could be analysed; the per-characteristic results are filled
     in either case.
     """
@@ -472,8 +480,10 @@ def run_study(
     results = tuple(
         _analyse_one(frame, spec, options, positions, seen, source_name) for spec in specs
     )
-    specified = {str(s.name).strip() for s in specs}
-    unspecified = tuple(name for name in positions if name not in specified)
+    specified = {_match_key(s.name) for s in specs}
+    unspecified = tuple(
+        str(frame.columns[cols[0]]).strip() for key, cols in positions.items() if key not in specified
+    )
     ranked = _rank(results)
 
     error = ""

@@ -351,3 +351,63 @@ class TestUnsavedFormula:
         monkeypatch.setattr(study_loader, "MAX_COLUMNS", 4)   # the Specs sheet has 5 columns
         si = load_study(blob, "f.xlsx")
         assert not si.ok and "more than 4 columns" in si.error
+
+
+# ---------------------------------------------------------------------------
+# F5: small sample in the summary; F6: console numbers, NFC names
+# ---------------------------------------------------------------------------
+import unicodedata  # noqa: E402
+
+import pandas as pd  # noqa: E402
+
+from app.reporting.study_pdf import summary_rows, summary_table  # noqa: E402
+from app.services.study import CharacteristicSpec  # noqa: E402
+
+
+class TestSmallSampleNote:
+    def test_small_sample_is_noted_in_the_summary(self):
+        frame = pd.DataFrame({"A": [10.0, 10.02] + [np.nan] * 38,
+                              "B": list(np.random.RandomState(1).normal(10, 0.01, 40))})
+        specs = [CharacteristicSpec("A", lsl=9.9, usl=10.1, subgroup_size=1),
+                 CharacteristicSpec("B", lsl=9.9, usl=10.1, subgroup_size=1)]
+        study = run_study(frame, specs)
+        rows = {r["name"]: r for r in summary_rows(study)}
+        assert rows["A"]["note"] == "small sample (n = 2)"
+        assert rows["A"]["status"] == study.results[0].status.value   # status unchanged
+        assert rows["B"]["note"] == ""
+        header, table = summary_table(study)
+        assert any("small sample (n = 2)" in row[11] for row in table)
+
+    def test_small_sample_note_joins_the_subgroup_note(self):
+        values = list(np.random.RandomState(2).normal(10, 0.01, 22))
+        frame = pd.DataFrame({"A": values})
+        study = run_study(frame, [CharacteristicSpec("A", lsl=9.9, usl=10.1, subgroup_size=5)])
+        (row,) = summary_rows(study)
+        assert row["note"] == "1 incomplete subgroup left out; small sample (n = 20)"
+
+
+class TestConsoleNumbersAndNames:
+    def test_console_table_has_no_thousands_separator(self):
+        frame = pd.DataFrame({"A": list(np.random.RandomState(3).normal(100.0, 0.001, 40))})
+        study = run_study(frame, [CharacteristicSpec("A", lsl=9.9, usl=10.1, subgroup_size=1)])
+        _, (row,) = summary_table(study)
+        assert "," not in "".join(row[6:10])
+        assert row[7].startswith("-") and float(row[7]) < -1000
+
+    def test_decomposed_name_matches_the_column(self):
+        nfd = unicodedata.normalize("NFD", "Çap ğ")
+        assert nfd != "Çap ğ"
+        frame = pd.DataFrame({"Çap ğ": list(np.random.RandomState(4).normal(10, 0.01, 40))})
+        study = run_study(frame, [CharacteristicSpec(nfd, lsl=9.9, usl=10.1, subgroup_size=1)])
+        assert study.results[0].status is not StudyStatus.FAILED
+        assert study.unspecified_columns == ()
+
+    def test_decomposed_column_name_through_the_loader(self):
+        nfd = unicodedata.normalize("NFD", "Çap")
+        data = f"{nfd}\nmm\n" + "".join(
+            f"{v:.4f}\n" for v in np.random.RandomState(5).normal(10, 0.01, 40))
+        si = load_study(data.encode(), "d.csv", specs_data="characteristic;lsl;usl;n\nÇap;9,9;10,1;1\n"
+                        .encode(), specs_filename="s.csv")
+        assert si.specs[0].unit == "mm"
+        study = run_study(si.frame, si.specs)
+        assert study.results[0].status is not StudyStatus.FAILED
