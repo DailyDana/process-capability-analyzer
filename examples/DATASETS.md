@@ -40,6 +40,14 @@ describes no real part, customer or company. It is made by
 `tools/make_sample_study.py`, and a test runs that script again and compares it
 with the workbook, so the file cannot drift from the script.
 
+The sample is drawn on purpose, not taken as it comes: the generator keeps a
+count of draws to skip for each column (`BURN` in the script), so that the
+columns meant to be in control show no false alarm on their charts and no index
+sits next to a status threshold. The thresholds of the application are the
+ones it ships with. Diameters are recorded to 0.1 um, as a gauge of that
+resolution would, so that rounding does not make a normal process look
+non-normal; the roughness data is skewed on purpose.
+
 The `Data` sheet has one column per characteristic and the `Specs` sheet one row
 per characteristic. Each characteristic is built to show one status of the
 study report:

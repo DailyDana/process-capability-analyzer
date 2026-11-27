@@ -9,6 +9,8 @@ was built for, and that the committed sample PDF opens and carries the names.
 
 from __future__ import annotations
 
+import io
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -17,8 +19,8 @@ import pytest
 from openpyxl import load_workbook
 from pypdf import PdfReader
 
-from app.cli import EXIT_PARTIAL, main
-from app.reporting.study_pdf import StudyMeta, build_study_pdf_bytes
+from app.cli import EXIT_PARTIAL, format_table, main
+from app.reporting.study_pdf import StudyMeta, build_study_pdf_bytes, summary_table
 from app.services.study import StudyOptions, StudyStatus, run_study
 from app.services.study_loader import load_study
 
@@ -26,6 +28,9 @@ ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "tools" / "make_sample_study.py"
 WORKBOOK = ROOT / "examples" / "study_shaft.xlsx"
 SAMPLE_PDF = ROOT / "docs" / "samples" / "study_shaft_en.pdf"
+README = ROOT / "README.md"
+SAMPLE_TITLE = "Capability study: turned shaft (synthetic data)"
+SAMPLE_PART = "SHAFT-001"
 
 NAMES = (
     "Ø25 h6 çap",
@@ -82,8 +87,8 @@ class TestStatuses:
         assert by_name["Boy 120"].status is StudyStatus.MARGINAL
         assert by_name["Kanal genişliği 8"].status is StudyStatus.NOT_CAPABLE
         assert by_name["Yatak çapı Ø30"].status is StudyStatus.UNSTABLE
-        assert by_name["Yüzey pürüzlülüğü Ra"].status in (StudyStatus.CAPABLE, StudyStatus.MARGINAL)
-        assert by_name["Sertlik"].status is not StudyStatus.FAILED
+        assert by_name["Yüzey pürüzlülüğü Ra"].status is StudyStatus.CAPABLE
+        assert by_name["Sertlik"].status is StudyStatus.CAPABLE
         assert by_name[FAILED_NAME].status is StudyStatus.FAILED
         assert "not found" in by_name[FAILED_NAME].outcome.error
 
@@ -95,13 +100,34 @@ class TestStatuses:
         assert required <= shown
 
     def test_the_statuses_are_not_borderline(self, study):
-        """The generator has margin: no governing index sits next to a threshold."""
+        """The generator leaves margin: for the characteristics meant to be in control,
+        every point is at least 5% of the half-width away from a control limit and
+        no index sits within 0.05 of a band edge (1.00, 1.33, 1.67)."""
         _, outcome = study
         for r in outcome.results:
-            if r.governing_index is None or r.status is StudyStatus.UNSTABLE:
+            if not r.outcome.ok or r.status is StudyStatus.UNSTABLE:
                 continue
-            assert abs(r.governing_index - 1.00) > 0.1, r.spec.name
-            assert abs(r.governing_index - 1.33) > 0.1, r.spec.name
+            pair = r.outcome.chart_pair
+            for chart in (pair.location, pair.dispersion):
+                half = chart.ucl - chart.center_line
+                assert (chart.ucl - chart.points.max()) / half >= 0.05, (r.spec.name, "UCL")
+                if chart.lcl > 0:
+                    assert (chart.points.min() - chart.lcl) / half >= 0.05, (r.spec.name, "LCL")
+            cap = r.outcome.capability
+            indices = [cap.capability.cp, cap.capability.cpk, cap.performance.cp, cap.performance.cpk]
+            for value in (v for v in indices if v is not None):
+                for edge in (1.00, 1.33, 1.67):
+                    assert abs(value - edge) >= 0.05, (r.spec.name, value, edge)
+
+    def test_the_clean_characteristics_carry_no_warning(self, study):
+        """Nothing in the report of the two well-behaved characteristics contradicts its status."""
+        _, outcome = study
+        for name in ("Ø25 h6 çap", "Sertlik"):
+            r = next(x for x in outcome.results if x.spec.name == name)
+            assert r.outcome.capability.warnings == (), name
+            assert r.outcome.normality.normal is True, name
+            assert all(c.severity.value in ("info", "notice") for c in r.outcome.interpretation.conclusions), name
+            assert all(x.severity.value == "info" for x in r.outcome.interpretation.recommendations), name
 
     def test_unstable_characteristic_has_good_indices(self, study):
         """The lesson of the shaft bearing: Cpk above 1.33, yet not in control."""
@@ -136,8 +162,7 @@ class TestStatuses:
 class TestSampleReport:
     def test_report_text_carries_the_unicode_names(self, study):
         loaded, outcome = study
-        pdf = build_study_pdf_bytes(outcome, StudyMeta(title="Capability study: turned shaft (synthetic data)",
-                                                       part_id="SHAFT-001"),
+        pdf = build_study_pdf_bytes(outcome, StudyMeta(title=SAMPLE_TITLE, part_id=SAMPLE_PART),
                                     warnings=loaded.warnings)
         reader_text = _pdf_text(pdf)
         for name in (*NAMES, FAILED_NAME):
@@ -160,14 +185,59 @@ class TestSampleReport:
     def test_command_from_the_readme_writes_a_report(self, tmp_path, capsys):
         out = tmp_path / "shaft_report.pdf"
         code = main(["study", str(WORKBOOK), "--out", str(out),
-                     "--title", "Capability study: turned shaft (synthetic data)",
-                     "--part-id", "SHAFT-001"])
+                     "--title", SAMPLE_TITLE, "--part-id", SAMPLE_PART])
         assert code == EXIT_PARTIAL                         # one characteristic has no data column
         assert out.is_file() and len(PdfReader(str(out)).pages) >= 8
-        table = capsys.readouterr().out
-        assert "Not analysed" in table and "Unstable" in table and "Capable" in table
+        captured = capsys.readouterr()
+        assert "Not analysed" in captured.out and "Unstable" in captured.out and "Capable" in captured.out
+        for line in _readme_blocks()[1]:                    # the standard error lines shown in the README
+            assert line in captured.err.splitlines()
+
+    def test_summary_text_of_the_committed_pdf_is_what_the_code_makes_today(self, study):
+        loaded, outcome = study
+        fresh = build_study_pdf_bytes(outcome, StudyMeta(title=SAMPLE_TITLE, part_id=SAMPLE_PART),
+                                      warnings=loaded.warnings)
+        committed = _first_page(PdfReader(str(SAMPLE_PDF)))
+        assert _first_page(PdfReader(io.BytesIO(fresh))) == committed
+        assert "Eş eksenlilik" in committed and "Not analysed" in committed
+
+
+class TestReadme:
+    def test_the_output_table_in_the_readme_is_the_real_summary(self, study):
+        _, outcome = study
+        header, rows = summary_table(outcome)
+        real = [line.rstrip() for line in format_table(header, rows)]
+        shown = _readme_blocks()[0]
+        assert shown[: len(real)] == real
+        assert shown[len(real):] == ["", "Report:  <repository>/shaft_report.pdf"]
+
+
+def _readme_blocks() -> tuple[list[str], list[str]]:
+    """The two output blocks under the sample command in the README, as lines.
+
+    The first starts with the table header, the second with the progress line.
+    """
+    blocks: list[str] = []
+    current: list[str] = []
+    inside = False
+    for line in README.read_text(encoding="utf-8").splitlines():
+        if line.startswith("```"):
+            if inside:
+                blocks.append("\n".join(current))
+                current = []
+            inside = not inside
+        elif inside:
+            current.append(line)
+    table = next(b for b in blocks if b.startswith("#  Characteristic"))
+    stderr = next(b for b in blocks if b.startswith("Analysing "))
+    return table.split("\n"), stderr.split("\n")
+
+
+def _first_page(reader: PdfReader) -> str:
+    """Text of the first page without the time of the report."""
+    text = reader.pages[0].extract_text()
+    return re.sub(r"\d{4}-\d\d-\d\d \d\d:\d\d UTC", "<time>", text)
 
 
 def _pdf_text(pdf: bytes) -> str:
-    import io
     return "\n".join(page.extract_text() for page in PdfReader(io.BytesIO(pdf)).pages)

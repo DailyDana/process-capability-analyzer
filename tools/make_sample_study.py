@@ -64,17 +64,21 @@ COLUMNS = (
 )
 
 #: Draws thrown away before each column's noise is drawn. A control chart of a
-#: short series raises a false alarm now and then, so for each column that has
-#: to be in control the start of its noise was moved until the charts are quiet
-#: (the other columns were then settled in the same order). Do not change a
-#: value without checking all six statuses again.
+#: short series raises a false alarm now and then, so the sample is drawn so
+#: that the columns meant to be in control stay quiet: for the columns that
+#: need it, the start of the noise was moved until the chart has no signal, the
+#: nearest point is at least 5% of the half-width (UCL - CL) away from a control
+#: limit and every Cp, Cpk, Pp and Ppk is at least 0.05 away from the 1.00, 1.33 and
+#: 1.67 bands (the other columns were settled in the same order, as every
+#: change moves the draws after it). The thresholds of the application were
+#: not touched. Do not change a value without checking all statuses again.
 BURN = {
     "Ø25 h6 çap": 0,
     "Boy 120": 0,
     "Kanal genişliği 8": 0,
     "Yatak çapı Ø30": 0,
-    "Yüzey pürüzlülüğü Ra": 3,
-    "Sertlik": 241,
+    "Yüzey pürüzlülüğü Ra": 43,
+    "Sertlik": 414,
 }
 
 #: Specs sheet: name, unit, LSL, USL, nominal, subgroup size.
@@ -117,11 +121,16 @@ def build_columns() -> dict[str, list]:
     roughness = 0.33 + 0.080 * z["Yüzey pürüzlülüğü Ra"]    # gamma: mean 0.73, skewed
     hardness = 60.0 + 0.40 * z["Sertlik"]
 
+    # Rounding to the gauge's resolution. The two bore and shaft diameters have a
+    # spread of a few micrometres, so they are recorded to 0.1 um (4 decimals):
+    # at 1 um (3 decimals) 125 readings would take only a handful of different
+    # values, and a normality test would reject that step pattern, which says
+    # something about the rounding and nothing about the process.
     data: dict[str, list] = {
-        "Ø25 h6 çap": [round(float(v), 3) for v in shaft],
+        "Ø25 h6 çap": [round(float(v), 4) for v in shaft],
         "Boy 120": [round(float(v), 3) for v in length],
         "Kanal genişliği 8": [round(float(v), 3) for v in slot],
-        "Yatak çapı Ø30": [round(float(v), 3) for v in bearing],
+        "Yatak çapı Ø30": [round(float(v), 4) for v in bearing],
         "Yüzey pürüzlülüğü Ra": [round(float(v), 2) for v in roughness],
         "Sertlik": [round(float(v), 1) for v in hardness],
     }

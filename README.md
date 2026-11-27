@@ -259,14 +259,23 @@ python -m app study examples/study_shaft.xlsx --out shaft_report.pdf --title "Ca
 #  Characteristic        Unit    n  Chart  Stable     Cp    Cpk     Pp    Ppk  Status        Note
 -  --------------------  ----  ---  -----  ------  -----  -----  -----  -----  ------------  ----------------------------------------
 1  Eş eksenlilik         mm    n/a         n/a       n/a    n/a    n/a    n/a  Not analysed  Column 'Eş eksenlilik' was not found in…
-2  Yatak çapı Ø30        mm    125  X̄–R    no      2.228  1.996  1.687  1.511  Unstable
+2  Yatak çapı Ø30        mm    125  X̄–R    no      2.251  2.013  1.698  1.519  Unstable
 3  Kanal genişliği 8     mm    125  X̄–R    yes     0.644  0.635  0.648  0.640  Not capable
 4  Boy 120               mm    120  X̄–R    yes     1.897  1.140  1.921  1.154  Marginal      1 incomplete subgroup left out
-5  Sertlik               HRC   121  I–MR   yes     1.671  1.601  1.694  1.623  Capable
-6  Yüzey pürüzlülüğü Ra  µm    125  X̄–R    yes       n/a  1.679    n/a  1.673  Capable
-7  Ø25 h6 çap            mm    125  X̄–R    yes     1.775  1.763  1.702  1.690  Capable
+5  Sertlik               HRC   121  I–MR   yes     1.432  1.405  1.535  1.505  Capable
+6  Yüzey pürüzlülüğü Ra  µm    125  X̄–R    yes       n/a  1.581    n/a  1.523  Capable
+7  Ø25 h6 çap            mm    125  X̄–R    yes     1.765  1.759  1.770  1.764  Capable
 
 Report:  <repository>/shaft_report.pdf
+```
+
+The summary goes to standard output (`Report:` shows the full path of the file;
+`<repository>` stands for it here). Standard error gets two lines, and the second
+is why the command exits with code 1 here:
+
+```
+Analysing 7 characteristics and writing the report…
+1 of 7 characteristic(s) could not be analysed; the report lists the reasons.
 ```
 
 The data in `examples/study_shaft.xlsx` is synthetic; it is made by
@@ -427,7 +436,7 @@ The chart image above is the actual output for this dataset.
 python -m pytest
 ```
 
-The suite currently contains **2103 tests** (all passing, on Python 3.10 / 3.11 / 3.12 in CI; one is skipped unless the golden files are being regenerated), covering:
+The suite holds more than two thousand tests (all passing, on Python 3.10 / 3.11 / 3.12 in CI; one is skipped unless the golden files are being regenerated), covering:
 
 - known-answer verification of every statistic against independently
   hand-computed values (constants are additionally cross-validated against
