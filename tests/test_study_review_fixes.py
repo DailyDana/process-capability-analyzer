@@ -769,3 +769,35 @@ class TestUnitRowLabelAndCount:
         si, _ = self._study(["Birim", None])
         assert len(si.frame) == _K * _N + 1
         assert any("shifted" in w for w in si.warnings)
+
+
+class TestRowNumberColumnN:
+    """K3: a bare N/n column numbering the rows 1..k is not the subgroup size."""
+
+    def _specs(self, header: str, sizes, extra: str = ""):
+        rows = "".join(f"{s};{c};9,9;10,1{extra and ';5'}\n" for s, c in zip(sizes, "ABCD"))
+        return _with_specs(f"{header};characteristic;lsl;usl{extra}\n" + rows)
+
+    @pytest.mark.parametrize("header", ["N", "n", " n "])
+    def test_row_numbers_are_not_subgroup_sizes(self, header):
+        si = self._specs(header, [1, 2, 3, 4])
+        assert [s.subgroup_size for s in si.specs] == [None] * 4
+        assert any("looks like a row number" in w for w in si.warnings)
+
+    def test_real_subgroup_sizes_under_n_are_kept(self):
+        si = self._specs("n", [5, 5, 5, 5])
+        assert [s.subgroup_size for s in si.specs] == [5] * 4
+        assert not any("row number" in w for w in si.warnings)
+
+    def test_two_rows_are_not_enough_to_tell(self):
+        si = _with_specs("n;characteristic;lsl;usl\n1;A;9,9;10,1\n2;B;9,9;10,1\n")
+        assert [s.subgroup_size for s in si.specs] == [1, 2]
+
+    def test_subgroup_size_column_after_a_row_number_column_is_used(self):
+        si = self._specs("N", [1, 2, 3, 4], extra=";Subgroup Size")
+        assert [s.subgroup_size for s in si.specs] == [5] * 4
+        assert not any("repeats" in w for w in si.warnings)
+
+    def test_explicit_subgroup_size_header_is_not_checked(self):
+        si = self._specs("Subgroup Size", [1, 2, 3, 4])
+        assert [s.subgroup_size for s in si.specs] == [1, 2, 3, 4]

@@ -1342,6 +1342,16 @@ def _in_order(ranked: list[tuple[int, str]]) -> list[str]:
     return [text for _, text in sorted(ranked, key=lambda item: item[0])]
 
 
+def _numbers_the_rows(frame: pd.DataFrame, position: int) -> bool:
+    """Whether the filled cells of a column are 1, 2, 3, ... in row order, at least 3 of them (K3)."""
+    decimal_comma = bool(frame.attrs.get("decimal_comma", True))
+    filled = [v for v in frame.iloc[:, position].tolist() if not _is_blank(v)]
+    if len(filled) < 3:
+        return False
+    values = [_whole_number(v, decimal_comma)[0] for v in filled]
+    return values == list(range(1, len(filled) + 1))
+
+
 def parse_specs(
     frame: pd.DataFrame,
     *,
@@ -1412,6 +1422,12 @@ def _parse_specs(
             )
         if match.dash_before_unit:
             dash_columns[position] = label
+        if key == "subgroup_size" and label.lower() == "n" and _numbers_the_rows(frame, position):
+            warnings.append(
+                f"Column '{label}' in the specification table looks like a row number (1, 2, 3, "
+                "... down the rows), not a subgroup size, and was ignored."
+            )
+            continue
         if key is None:
             warnings.append(
                 f"Column '{label}' in the specification table was not recognised and was ignored."
