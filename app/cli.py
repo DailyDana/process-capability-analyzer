@@ -71,6 +71,7 @@ __all__ = [
     "MAX_CONSOLE_WARNINGS",
     "main",
     "console_text",
+    "console_path",
     "csv_cell",
     "default_report_path",
 ]
@@ -120,6 +121,29 @@ def console_text(value: object, limit: int = CONSOLE_TEXT_LIMIT) -> str:
     return clip_text(clean_text(value), limit)
 
 
+def console_path(value: object, limit: int = CONSOLE_TEXT_LIMIT) -> str:
+    """A file path (or a message built from paths) for one console line.
+
+    Unlike :func:`console_text` this does not depend on the report font: only
+    what can harm a terminal is changed. Control, format, line and paragraph
+    separator characters (Unicode Cc, Cf, Zl, Zp: ESC, C1, CR, LF, U+2028,
+    U+202E ...) become ``[U+XXXX]``, a lone surrogate becomes U+FFFD; CJK,
+    emoji and every other character are kept, so the path shown is the path
+    on disk. Clipped to ``limit`` characters with a visible mark.
+    """
+    text = "" if value is None else str(value)
+    out = []
+    for ch in text:
+        cp = ord(ch)
+        if 0xD800 <= cp <= 0xDFFF:
+            out.append(chr(0xFFFD))
+        elif unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp"):
+            out.append(f"[U+{cp:04X}]")
+        else:
+            out.append(ch)
+    return clip_text("".join(out), limit)
+
+
 def csv_cell(value: object) -> str:
     """One CSV summary cell: raw, language-independent, safe to open in a spreadsheet.
 
@@ -133,9 +157,11 @@ def csv_cell(value: object) -> str:
       cell never splits a row);
     * a formula character (``=``, ``+``, ``-``, ``@`` or a full-width form
       such as ``＝``) gets a ``'`` in front of it when it starts the cell
-      (after blanks and invisible characters) or follows a ``;`` or ``,``
-      (and blanks or invisible characters after it). At the start of the
-      cell the ``'`` is put first.
+      (after blanks, double quotes and invisible characters) or follows a
+      list separator (``;``, ``,``, full-width ``；`` ``，``, Arabic ``؛``
+      ``،``) and blanks, double quotes or invisible characters after it (a
+      doubled quote reads as an empty quoted field in such a spreadsheet).
+      At the start of the cell the ``'`` is put first.
     """
     if value is None:
         return ""
@@ -152,9 +178,13 @@ def _is_control(ch: str) -> bool:
     return unicodedata.category(ch) in ("Cc", "Zl", "Zp")
 
 
+#: List separators a spreadsheet may split a CSV line at.
+_LIST_SEPARATORS = frozenset(";,；，؛،")
+
+
 def _is_skippable(ch: str) -> bool:
-    """Blank or invisible: does not end the run before a formula character."""
-    return ch.isspace() or unicodedata.category(ch) == "Cf"
+    """Blank, double quote or invisible: does not end the run before a formula character."""
+    return ch.isspace() or ch == '"' or unicodedata.category(ch) == "Cf"
 
 
 def _is_formula_char(ch: str) -> bool:
@@ -171,8 +201,8 @@ def _neutralise(text: str) -> str:
         else:
             flat.append(ch)
     out: list[str] = []
-    at_start = True      # only blanks/invisible characters so far
-    after_sep = False    # a ';' or ',' and then only blanks/invisible characters
+    at_start = True      # only blanks/quotes/invisible characters so far
+    after_sep = False    # a list separator and then only blanks/quotes/invisible characters
     for ch in flat:
         if _is_formula_char(ch) and (at_start or after_sep):
             if at_start:
@@ -180,7 +210,7 @@ def _neutralise(text: str) -> str:
             else:
                 out.append("'")
         out.append(ch)
-        if ch in ";,":
+        if ch in _LIST_SEPARATORS:
             after_sep, at_start = True, False
         elif not _is_skippable(ch):
             after_sep = at_start = False
@@ -223,19 +253,19 @@ def _same_file(a: Path, b: Path) -> bool:
 def _check_output(path: Path, what: str, inputs: Sequence[Path]) -> Path:
     """The output path, checked before any work is done."""
     if any(_same_file(path, source) for source in inputs):
-        raise CliError(f"The {what} path '{console_text(path)}' is one of the input files; "
+        raise CliError(f"The {what} path '{console_path(path)}' is one of the input files; "
                        "refusing to write over it.")
     if path.is_dir():
-        raise CliError(f"The {what} path '{console_text(path)}' is a folder, not a file.")
+        raise CliError(f"The {what} path '{console_path(path)}' is a folder, not a file.")
     parent = path.resolve().parent
     if not parent.is_dir():
-        raise CliError(f"The folder for the {what} '{console_text(parent)}' does not exist.")
+        raise CliError(f"The folder for the {what} '{console_path(parent)}' does not exist.")
     return path
 
 
 def _read_input(path: Path, what: str) -> bytes:
     """The bytes of an input file; never more than the loader accepts."""
-    shown = console_text(path)
+    shown = console_path(path)
     try:
         if not path.exists():
             raise CliError(f"The {what} '{shown}' was not found.")
@@ -261,7 +291,7 @@ def _write_atomic(path: Path, write: Callable[[io.BufferedWriter], None], what: 
     try:
         fd, temp_name = tempfile.mkstemp(prefix=".spc-", suffix=".tmp", dir=str(target.parent))
     except OSError as exc:
-        raise CliError(f"The {what} '{console_text(path)}' could not be written: "
+        raise CliError(f"The {what} '{console_path(path)}' could not be written: "
                        f"{console_text(exc.strerror or exc)}.") from None
     try:
         with os.fdopen(fd, "wb") as handle:
@@ -272,7 +302,7 @@ def _write_atomic(path: Path, write: Callable[[io.BufferedWriter], None], what: 
             os.unlink(temp_name)
         except OSError:
             pass
-        raise CliError(f"The {what} '{console_text(path)}' could not be written: "
+        raise CliError(f"The {what} '{console_path(path)}' could not be written: "
                        f"{console_text(exc.strerror or exc)}.") from None
     except BaseException:
         try:
@@ -478,7 +508,7 @@ def _run_study_command(args: argparse.Namespace) -> int:
     _report_caught(caught_loading, quiet=False)
     _print_warnings(list(study_input.warnings))
     if not study_input.ok or study_input.frame is None:
-        raise CliError(study_input.error or "The study could not be read.")
+        raise CliError(console_text(study_input.error or "The study could not be read."))
 
     options = StudyOptions(
         subgroup_size=args.subgroup_size,
@@ -506,16 +536,16 @@ def _run_study_command(args: argparse.Namespace) -> int:
             _write_atomic(summary_path, lambda handle: handle.write(csv_bytes), "summary")
         except CliError as exc:
             raise CliError(f"{exc} The report was written to "
-                           f"'{console_text(out_path.resolve())}'.") from None
+                           f"'{console_path(out_path.resolve())}'.") from None
 
     if not args.quiet:
         header, rows = summary_table(study)
         for line in format_table(header, rows):
             _out(line)
         _out("")
-        _out(f"Report:  {console_text(out_path.resolve())}")
+        _out(f"Report:  {console_path(out_path.resolve())}")
         if summary_path is not None:
-            _out(f"Summary: {console_text(summary_path.resolve())}")
+            _out(f"Summary: {console_path(summary_path.resolve())}")
 
     failed = sum(1 for r in study.results if r.status is StudyStatus.FAILED)
     if failed:
@@ -565,8 +595,8 @@ def _main(argv: Optional[Sequence[str]]) -> int:
             return _run_study_command(args)
         _err(f"{PROG}: error: unknown command")  # pragma: no cover - argparse rejects it
         return EXIT_USAGE
-    except CliError as exc:
-        _err(f"error: {console_text(exc)}")
+    except CliError as exc:  # parts from files are cleaned where the message is built
+        _err(f"error: {console_path(exc)}")
         return EXIT_USAGE
     except Exception as exc:  # noqa: BLE001 - last guard: one line, no traceback
         _err(f"error: unexpected {type(exc).__name__}: {console_text(exc)}")

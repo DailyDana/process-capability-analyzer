@@ -727,3 +727,130 @@ class TestReviewFixes:
         assert out == ""
         assert err.strip().splitlines() == [
             "1 of 2 characteristic(s) could not be analysed; the report lists the reasons."]
+
+
+# ---------------------------------------------------------------------------
+# Review fixes (T5 fix round 2)
+# ---------------------------------------------------------------------------
+Q = chr(34)  # the double quote, kept out of the literals for readability
+SEPARATORS = (";", ",", chr(0xFF1B), chr(0xFF0C), chr(0x061B), chr(0x060C))
+
+
+def _pieces(cell: str) -> list[str]:
+    """``cell`` as a spreadsheet with any list separator may split it, blanks and quotes cut."""
+    pieces = [cell]
+    for sep in SEPARATORS:
+        pieces = [part for piece in pieces for part in piece.split(sep)]
+    return [piece.lstrip(" " + Q + chr(0x200B)) for piece in pieces]
+
+
+class TestQuoteAfterSeparator:
+    @pytest.mark.parametrize("text, expected", [
+        ("x;" + Q + "=1+9;y", "x;" + Q + "'=1+9;y"),
+        ("x;" + Q + "=1+9;", "x;" + Q + "'=1+9;"),
+        ("x;" + Q + "+1+9;y", "x;" + Q + "'+1+9;y"),
+        ("u;" + Q + "-3+7;v", "u;" + Q + "'-3+7;v"),
+        ("x; " + Q + "=1", "x; " + Q + "'=1"),
+        ("x;" + Q + Q + "=1", "x;" + Q + Q + "'=1"),
+        ("x" + chr(0x061B) + "=1", "x" + chr(0x061B) + "'=1"),
+        ("x" + chr(0x060C) + "@A1", "x" + chr(0x060C) + "'@A1"),
+        ("x" + chr(0xFF1B) + "=1", "x" + chr(0xFF1B) + "'=1"),
+        ("x" + chr(0xFF0C) + "+1", "x" + chr(0xFF0C) + "'+1"),
+        (Q + "=1", "'" + Q + "=1"),
+    ])
+    def test_quote_and_other_separators(self, text, expected):
+        assert csv_cell(text) == expected
+
+    @pytest.mark.parametrize("text", ["say " + Q + "hi" + Q, "a;" + Q + "b" + Q, "x" + chr(0x060C) + "y"])
+    def test_innocent_quotes_are_unchanged(self, text):
+        assert csv_cell(text) == text
+
+    def test_quote_variants_round_trip_through_a_real_cli_run(self, tmp_path, capsys):
+        names = ["x;" + Q + "=1+9;y", "x;" + Q + "=1+9;", "x;" + Q + "+1+9;y", "x; " + Q + "=1",
+                 "x;" + Q + Q + "=1", "x" + chr(0x061B) + "=1", "x" + chr(0x060C) + "@A1", "Low"]
+        data = {name: _values(50 + i, 10.0, 0.3) for i, name in enumerate(names)}
+        data["Low"] = _values(97, 5.0, 0.3)
+        book = _workbook(tmp_path / "q.xlsx", data,
+                         [[name, 9.0, 11.0, "u;" + Q + "-3+7;v" if name == "Low" else "mm"]
+                          for name in names])
+        summary = tmp_path / "s.csv"
+        code, _, err = _run(capsys, ["study", book, "--summary", summary, "--quiet"])
+        assert code == EXIT_OK, err
+        table = _read_csv(summary)
+        assert len(table) == 1 + len(names)
+        for row in table[1:]:
+            for cell in row:
+                for piece in _pieces(cell):
+                    first = piece[:1]
+                    assert first not in ("=", "+", "@", chr(0xFF1D), chr(0xFF0B), chr(0xFF20)), cell
+                    if first in ("-", chr(0xFF0D)):
+                        float(piece)  # only a number may start with a minus
+        records = [dict(zip(table[0], row)) for row in table[1:]]
+        low = next(r for r in records if r["name"] == "Low")
+        assert low["unit"] == "u;" + Q + "'-3+7;v"
+        assert float(low["cpk"]) < 0 and low["cpk"].startswith("-")
+        assert {r["name"] for r in records} == {csv_cell(n) for n in names}
+
+
+CJK_NAME = "ölçüm " + chr(0x5F84) + " " + chr(0x1F600)
+
+
+class TestConsolePaths:
+    def test_report_and_summary_paths_are_the_real_names(self, tmp_path, capsys):
+        book = _workbook(tmp_path / "d.xlsx", {"Boy": DATA["Boy"]}, [SPEC_ROWS[1]])
+        report = tmp_path / (CJK_NAME + ".pdf")
+        summary = tmp_path / (CJK_NAME + ".csv")
+        code, out, _ = _run(capsys, ["study", book, "--out", report, "--summary", summary])
+        assert code == EXIT_OK
+        assert report.is_file() and summary.is_file()
+        assert f"Report:  {report.resolve()}" in out.splitlines()
+        assert f"Summary: {summary.resolve()}" in out.splitlines()
+
+    def test_paths_in_errors_are_the_real_names(self, tmp_path, capsys):
+        missing = tmp_path / (CJK_NAME + ".xlsx")
+        code, _, err = _run(capsys, ["study", missing])
+        assert code == EXIT_USAGE
+        assert err.strip() == f"error: The data file '{missing}' was not found."
+
+    def test_report_written_message_has_the_real_path(self, tmp_path, capsys, monkeypatch):
+        book = _workbook(tmp_path / "s.xlsx", {"Boy": DATA["Boy"]}, [SPEC_ROWS[1]])
+        report, summary = tmp_path / (CJK_NAME + ".pdf"), tmp_path / "s.csv"
+        real = cli.os.replace
+        calls = []
+
+        def second_fails(src, dst):
+            calls.append(dst)
+            if len(calls) == 2:
+                raise PermissionError(13, "Permission denied")
+            return real(src, dst)
+
+        monkeypatch.setattr(cli.os, "replace", second_fails)
+        code, _, err = _run(capsys, ["study", book, "--out", report, "--summary", summary,
+                                     "--quiet"])
+        assert code == EXIT_USAGE
+        assert err.strip().endswith(f"The report was written to '{report.resolve()}'.")
+
+    @pytest.mark.parametrize("bad", [chr(0x1B) + "[2J", chr(0x9B) + "2J", chr(13), chr(10),
+                                     chr(0x2028), chr(0x202E), chr(7)])
+    def test_hostile_paths_stay_harmless(self, tmp_path, capsys, bad):
+        code, _, err = _run(capsys, ["study", "missing" + bad + "x" + chr(0x5F84) + ".xlsx"])
+        assert code == EXIT_USAGE
+        assert len(err.strip().splitlines()) == 1
+        for ch in (chr(0x1B), chr(0x9B), chr(13), chr(0x2028), chr(0x202E), chr(7)):
+            assert ch not in err
+        assert f"[U+{ord(bad[0]):04X}]" in err
+        assert chr(0x5F84) in err  # an ordinary letter stays as it is
+
+    def test_hostile_output_folder_stays_harmless(self, tmp_path, capsys):
+        book = _workbook(tmp_path / "d.xlsx", {"Boy": DATA["Boy"]}, [SPEC_ROWS[1]])
+        out = tmp_path / ("no" + chr(0x1B) + "]0;t" + chr(7)) / "r.pdf"
+        code, _, err = _run(capsys, ["study", book, "--out", out])
+        assert code == EXIT_USAGE
+        assert chr(0x1B) not in err and chr(7) not in err
+        assert "[U+001B]" in err
+
+    def test_console_path_unit(self):
+        assert cli.console_path(CJK_NAME) == CJK_NAME
+        assert cli.console_path("a" + chr(0xD800) + "b") == "a" + chr(0xFFFD) + "b"
+        assert cli.console_path("a" + chr(10) + "b" + chr(0x200B)) == "a[U+000A]b[U+200B]"
+        assert len(cli.console_path("x" * 5000)) < 1100
