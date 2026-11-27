@@ -341,9 +341,13 @@ interface. The command-line interface does not import Streamlit.
   row, and a warning says that the subgroups counted from it may be shifted.
 - A unit in the bracket of a tolerance or nominal header (`Tolerans (µm)`) is
   compared with the characteristic's unit: µm, mm, cm and m are converted, with
-  a warning giving both values; a characteristic without a unit, a unit with no
-  conversion (`in` against `mm`) or a relative tolerance (`%`, `‰`, `ppm`) is
-  not analysed, and the report says why. A positive lower tolerance written
+  a warning giving both values; a unit with no conversion (`in` against `mm`)
+  or a relative tolerance (`%`, `‰`, `ppm`) is not analysed, and the report
+  says why. Without a unit column the unit comes from the nominal header
+  (`Nominal (mm)`), else from the tolerance header (`Tolerance (mm)`), with a
+  warning; a tolerance in µm (or a scaled unit such as `0.001 mm`) next to a
+  nominal without a unit is not analysed, since the nominal cannot be assumed
+  to be in µm. A positive lower tolerance written
   with an explicit `+` in text (`+0.02`) is not analysed either: give the LSL.
 - A limit, nominal or tolerance cell in `Specs` that holds a formula without a
   stored result (a workbook written by a script, never saved in Excel) makes

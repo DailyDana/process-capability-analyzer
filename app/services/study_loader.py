@@ -1162,6 +1162,54 @@ def _comma_in_spec_message(key: str, text: str) -> str:
     )
 
 
+#: An exponent written after a letter (``mm2``, ``min-1``, ``m^-1``) and a leading ``1/``
+#: (``1/min``): digits that are part of a unit, not a scale factor.
+_UNIT_EXPONENT_DIGITS = re.compile(r"(?<=[^\W\d_])\^?[-−⁻]?\d+|^\s*1\s*/")
+
+
+def _is_scaled_unit(unit: str) -> bool:
+    """Whether a unit carries a scale factor (``0.001 mm``, ``10^-3 mm``, ``x10-3``, ``1e-3 mm``)."""
+    return any(ch in "0123456789" for ch in _UNIT_EXPONENT_DIGITS.sub("", unit))
+
+
+def _unit_from_headers(
+    values: dict[str, Optional[float]],
+    header_units: dict[str, tuple[str, str]],
+    number: int,
+    notes: list[str],
+) -> Optional[str]:
+    """The unit of a characteristic that has none, from its headers (decision F2a), or None.
+
+    The nominal's header first (``Nominal (mm)``); a tolerance in another metric
+    length unit is then converted to it. Without one, the first tolerance header
+    with a unit (``Tolerance (mm)``, the most common table), except µm: a nominal
+    cannot be assumed to be in micrometres (the review's I1 case), so a µm
+    tolerance stays without a unit and the row is not analysed, and so does a
+    scaled unit (``0.001 mm``, ``10^-3 mm``, ``x10-3``: µm in other words). A
+    relative unit (``%``) is never the unit. Only columns filled on this row count; a unit
+    taken from a header is reported.
+    """
+    nominal = header_units.get("nominal")
+    if nominal is not None and values.get("nominal") is not None:
+        notes.append(
+            f"Row {number}: unit taken from the nominal header: '{nominal[0]}' (column "
+            f"'{nominal[1]}'), as the characteristic has no unit of its own."
+        )
+        return nominal[0]
+    for key in _TOLERANCE_KEYS:
+        if key not in header_units or values.get(key) is None:
+            continue
+        unit, label = header_units[key]
+        if _is_relative_unit(unit) or _length_um(unit) == 1 or _is_scaled_unit(unit):
+            return None
+        notes.append(
+            f"Row {number}: unit taken from the tolerance header: '{unit}' (column "
+            f"'{label}'), as the characteristic has no unit of its own."
+        )
+        return unit
+    return None
+
+
 def _convert_header_units(
     values: dict[str, Optional[float]],
     unit: Optional[str],
@@ -1177,12 +1225,12 @@ def _convert_header_units(
     value is converted, with a note giving both values. A relative unit (``%``,
     ``‰``, ``ppm``) on a tolerance, a characteristic without a unit, or units
     with no conversion between them: the value is not used and the row gets a
-    problem, so the characteristic is not analysed. With no unit of its own the
-    characteristic takes the unit of the nominal's header (``Nominal (mm)``).
-    Returns the values and the characteristic's unit.
+    problem, so the characteristic is not analysed. A characteristic without a
+    unit of its own takes one from the headers (decision F2a, see
+    ``_unit_from_headers``). Returns the values and the characteristic's unit.
     """
-    if unit is None and "nominal" in header_units:
-        unit = header_units["nominal"][0]
+    if unit is None:
+        unit = _unit_from_headers(values, header_units, number, notes)
     out = dict(values)
     for key in ("nominal",) + _TOLERANCE_KEYS:
         value = values.get(key)

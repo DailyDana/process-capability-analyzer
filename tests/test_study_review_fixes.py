@@ -639,3 +639,55 @@ class TestAfterReview:
                 dst.writestr(info, content)
         si = load_study(out.getvalue(), "e.xlsx")
         assert si.specs[0].error is None and si.specs[0].usl is None and si.specs[0].lsl == 9.9
+
+
+# ---------------------------------------------------------------------------
+# F2a: a tolerance header unit when the characteristic has none
+# ---------------------------------------------------------------------------
+class TestToleranceUnitWithoutUnitColumn:
+    def test_tolerance_header_gives_the_unit(self):
+        si, r = _tol_study("characteristic;Nominal;Tolerance (mm);n", "Çap;25;0,012;1")
+        assert r.status is not StudyStatus.FAILED and r.spec.unit == "mm"
+        assert (r.spec.lsl, r.spec.usl) == (pytest.approx(24.988), pytest.approx(25.012))
+        taken = [w for w in si.warnings if "unit taken from the tolerance header" in w]
+        assert len(taken) == 1 and len(si.warnings) == 1
+
+    def test_same_unit_on_nominal_and_tolerance_headers(self):
+        si, r = _tol_study("characteristic;Nominal (mm);Tol (mm);n", "Çap;25;0,012;1")
+        assert r.status is not StudyStatus.FAILED and r.spec.unit == "mm"
+        assert (r.spec.lsl, r.spec.usl) == (pytest.approx(24.988), pytest.approx(25.012))
+        assert len(si.warnings) == 1 and "unit taken from" in si.warnings[0]
+
+    def test_micrometre_tolerance_without_any_other_unit_is_not_analysed(self):
+        _, r = _tol_study("characteristic;Nominal;Tolerans (µm);n", "Çap;25;12;1")
+        assert r.status is StudyStatus.FAILED and "no unit" in r.outcome.error
+
+    def test_micrometre_tolerance_is_converted_to_the_nominal_header_unit(self):
+        si, r = _tol_study("characteristic;Nominal (mm);Tol (µm);n", "Çap;25;12;1")
+        assert r.spec.unit == "mm"
+        assert (r.spec.lsl, r.spec.usl) == (pytest.approx(24.988), pytest.approx(25.012))
+        assert any("converted" in w for w in si.warnings)
+
+    def test_other_unit_from_the_tolerance_header(self):
+        si = load_study(("H\n" + "".join(f"{60 + 0.1 * (i % 5)}\n" for i in range(40))).encode(),
+                        "d.csv", specs_data="characteristic;Nominal;Tol (HRC);n\nH;60;2;1\n".encode(),
+                        specs_filename="s.csv")
+        spec = si.specs[0]
+        assert spec.error is None and spec.unit == "HRC" and (spec.lsl, spec.usl) == (58, 62)
+        assert any("unit taken from the tolerance header" in w for w in si.warnings)
+
+    def test_micrometre_tolerance_with_a_nominal_in_another_unit(self):
+        _, r = _tol_study("characteristic;Nominal (in);Tol (µm);n", "Çap;1;12;1")
+        assert r.status is StudyStatus.FAILED
+
+    @pytest.mark.parametrize("header", ["Tolerance (0.001 mm)", "Tolerance (10^-3 mm)",
+                                        "Tolerance (x10-3)", "Tol (1e-3 mm)"])
+    def test_scaled_unit_is_not_taken_as_the_unit(self, header):
+        # the review's I1 in another spelling: 12 of 0.001 mm next to a nominal 25
+        _, r = _tol_study(f"characteristic;Nominal;{header};n", "Çap;25;12;1")
+        assert r.status is StudyStatus.FAILED
+
+    @pytest.mark.parametrize("header", ["Tol (1/min)", "Tol (min-1)", "Tol (mm²)", "Tol (N·m)"])
+    def test_exponents_and_per_units_are_taken(self, header):
+        si = _with_specs(f"characteristic;nominal;{header};n\nA;10;0,2;1\n")
+        assert si.specs[0].error is None and si.specs[0].lsl == pytest.approx(9.8)

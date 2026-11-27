@@ -6,7 +6,10 @@
 - A unit row under the data header no longer shifts every subgroup by one
   row; it is read as units, with a warning.
 - A unit in a tolerance header (`Tolerans (µm)`) is never dropped: lengths are
-  converted, anything else is not analysed with the reason.
+  converted, units without a conversion are not analysed with the reason.
+  Without a unit column the unit comes from the nominal or tolerance header
+  (`Tolerance (mm)`), with a warning; a µm tolerance next to a nominal without
+  a unit is not analysed.
 - A formula limit without a stored result in `Specs` makes the characteristic
   not analysed instead of quietly one-sided.
 - Loader warnings are ordered by importance before the console (20) and the

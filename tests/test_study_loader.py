@@ -56,11 +56,17 @@ def _csv(text: str, encoding: str = "utf-8") -> bytes:
     return text.encode(encoding)
 
 
-def _header_units(headers: str) -> str:
-    """The unit of the first tolerance header that has one, for the unit column (decision F2:
-    a tolerance header with a unit needs the characteristic's unit to compare it with)."""
-    units = [study_loader._header_unit(h) for h in headers.split(";")]
-    return next((u for u in units if u is not None), "")
+def _without_unit_notes(study: StudyInput) -> StudyInput:
+    """The study without the decision F2a notes ("unit taken from the ... header").
+
+    The end-to-end header tests use tables without a unit column whose tolerance
+    headers carry a unit; since F2a that unit becomes the characteristic's unit
+    with a note. These tests are about how the header is read, so the note is set
+    aside and everything else is checked as before.
+    """
+    import dataclasses
+    kept = tuple(w for w in study.warnings if "unit taken from the" not in w)
+    return dataclasses.replace(study, warnings=kept)
 
 
 # ---------------------------------------------------------------------------
@@ -1291,10 +1297,11 @@ class TestHyphenInToleranceHeaders:
     def _limits(self, header_row: str, values_row: str):
         study = load_study(
             self.DATA, "d.csv",
-            specs_data=_csv(f"characteristic;nominal;{header_row};n;unit\nD;10;{values_row};1;{_header_units(header_row)}\n"),
+            specs_data=_csv(f"characteristic;nominal;{header_row};n\nD;10;{values_row};1\n"),
             specs_filename="s.csv",
         )
         assert study.ok, study.error
+        study = _without_unit_notes(study)
         return study, (study.specs[0].lsl, study.specs[0].usl)
 
     def test_hyphenated_upper_tolerance_is_the_upper_side(self):
@@ -1617,11 +1624,11 @@ class TestToleranceHeaderRuleEndToEnd:
     def _study(self, headers: str, values: str):
         study = load_study(
             self.DATA, "d.csv",
-            specs_data=_csv(f"characteristic;nominal;{headers};n;unit\nD;10;{values};1;{_header_units(headers)}\n"),
+            specs_data=_csv(f"characteristic;nominal;{headers};n\nD;10;{values};1\n"),
             specs_filename="s.csv",
         )
         assert study.ok, study.error
-        return study
+        return _without_unit_notes(study)
 
     def test_one_sided_and_symmetric_headers(self):
         cases = [
@@ -1694,11 +1701,11 @@ class TestRoundFiveEndToEnd:
     def _study(self, headers: str, values: str):
         study = load_study(
             self.DATA, "d.csv",
-            specs_data=_csv(f"characteristic;nominal;{headers};n;unit\nD;10;{values};1;{_header_units(headers)}\n"),
+            specs_data=_csv(f"characteristic;nominal;{headers};n\nD;10;{values};1\n"),
             specs_filename="s.csv",
         )
         assert study.ok, study.error
-        return study
+        return _without_unit_notes(study)
 
     def test_limit_like_tolerance_headers_give_no_limits(self):
         for headers, values in (
@@ -1787,17 +1794,20 @@ class TestClosingPatchEndToEnd:
     def _study(self, headers: str, values: str):
         study = load_study(
             self.DATA, "d.csv",
-            specs_data=_csv(f"characteristic;nominal;{headers};n;unit\nD;10;{values};1;{_header_units(headers)}\n"),
+            specs_data=_csv(f"characteristic;nominal;{headers};n\nD;10;{values};1\n"),
             specs_filename="s.csv",
         )
         assert study.ok, study.error
-        return study
+        return _without_unit_notes(study)
 
     def test_dotted_name_before_the_dash_warns_like_the_undotted_one(self):
         for header, fix in (("Tol. – (mm)", "Tol. (mm)"), ("Tol. – [µm]", "Tol. [µm]"),
                             ("Tol. - (mm)", "Tol. (mm)"), ("Tolerans. - (mm)", "Tolerans. (mm)"),
                             ("Tol – (mm)", "Tol (mm)")):
-            study = self._study(header, "0,2")
+            if "µm" in header:   # decision F2a: a µm tolerance needs the unit of the characteristic
+                study = self._study(header + ";unit", "0,2;µm")
+            else:
+                study = self._study(header, "0,2")
             assert (study.specs[0].lsl, study.specs[0].usl) == pytest.approx((9.8, None)), header
             (warning,) = study.warnings
             assert f"Column '{header}'" in warning and "tol_minus" in warning, warning
