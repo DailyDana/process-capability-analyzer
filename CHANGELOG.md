@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+### Fixed (study, before the first release)
+- A unit row under the data header no longer shifts every subgroup by one
+  row; it is read as units, with a warning.
+- A unit in a tolerance header (`Tolerans (µm)`) is never dropped: lengths are
+  converted, anything else is not analysed with the reason.
+- A formula limit without a stored result in `Specs` makes the characteristic
+  not analysed instead of quietly one-sided.
+- Loader warnings are ordered by importance before the console (20) and the
+  report (200) cut them, and the console only says "see the report" when the
+  report has them.
+- The summary notes a small sample (`small sample (n = N)`); console indices
+  have no thousands separator; names match after NFC normalisation; sheet
+  names fold the Turkish dotted and dotless i.
+- `N°`/`N.`/`N (sıra)` columns are not read as the subgroup size; a lower
+  tolerance with an explicit `+` is not guessed; separators the data lines
+  never use are not chosen from the header; a blank first line of a CSV no
+  longer breaks it; a nominal on a limit and notes about the specification
+  file are reported; overflowing derived limits are a row error.
+- Command line: an empty `--out`/`--summary`/`--specs` is an error; a study
+  with nothing analysed exits 1; a path with a NUL byte is a plain error; the
+  summary CSV is built before the report is written; an empty title falls back
+  to the default and empty cover fields are left out.
+
 ### Added
 - **Example data on the capability page**: a third data source loads one of
   three bundled datasets (piston rings Phase I; piston rings with limits from

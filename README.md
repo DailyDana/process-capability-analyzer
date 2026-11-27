@@ -269,9 +269,9 @@ python -m app study examples/study_shaft.xlsx --out shaft_report.pdf --title "Ca
 Report:  <repository>/shaft_report.pdf
 ```
 
-The summary goes to standard output (`Report:` shows the full path of the file;
-`<repository>` stands for it here). Standard error gets two lines, and the second
-is why the command exits with code 1 here:
+The summary goes to standard output. `Report:` shows the full path of the
+report; above, `<repository>` stands for the folder of your clone. Standard
+error gets two lines:
 
 ```
 Analysing 7 characteristics and writing the report…
@@ -334,6 +334,28 @@ interface. The command-line interface does not import Streamlit.
 - Row numbers in the exclusion notes of a report count the data rows from 0,
   not the rows of the sheet (the first data row is `Row 0`, sheet row 2);
   warnings from reading the files use the row numbers of the file.
+- A row of units right under the data header (`mm`, `µm`, `HRC`) is read as
+  units, not as measurements, with a warning: the subgroups start at the row
+  after it, and its unit fills an empty unit in `Specs` (a different unit in
+  `Specs` wins, with a warning). Any other first row of text only stays a data
+  row, and a warning says that the subgroups counted from it may be shifted.
+- A unit in the bracket of a tolerance or nominal header (`Tolerans (µm)`) is
+  compared with the characteristic's unit: µm, mm, cm and m are converted, with
+  a warning giving both values; a characteristic without a unit, a unit with no
+  conversion (`in` against `mm`) or a relative tolerance (`%`, `‰`, `ppm`) is
+  not analysed, and the report says why. A positive lower tolerance written
+  with an explicit `+` in text (`+0.02`) is not analysed either: give the LSL.
+- A limit, nominal or tolerance cell in `Specs` that holds a formula without a
+  stored result (a workbook written by a script, never saved in Excel) makes
+  that characteristic not analysed; open the file in Excel and save it. On the
+  data sheet such a cell still reads as blank and is left out with a note.
+- When there are many warnings, the most important come first (values far
+  outside their limits, units, ambiguous numbers, limits that could not be
+  set, then header and row notes); the console prints 20 and the report up to
+  200, and both say how many they leave out.
+- Infinite indices are written `inf` and `-inf` in the summary CSV (pandas
+  reads them as numbers); a spreadsheet opened with a double click may show
+  `-inf` as an error, so import the file as described above.
 
 ## Example
 
