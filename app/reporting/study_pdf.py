@@ -74,6 +74,7 @@ __all__ = [
     "MAX_LISTED_ITEMS",
     "STUDY_MAX_EXCLUSION_NOTES",
     "UNNAMED",
+    "ROUNDING_NOTE",
     "StudyMeta",
     "summary_rows",
     "summary_table",
@@ -98,6 +99,11 @@ SUMMARY_KEYS = ("rank", "name", "unit", "n", "chart", "stable", "cp", "cpk", "pp
 _SUMMARY_HEADER = ["#", "Characteristic", "Unit", "n", "Chart", "Stable", "Cp", "Cpk", "Pp", "Ppk",
                    "Status", "Note"]
 
+#: One line under the summary table (decision 6).
+ROUNDING_NOTE = (
+    "Indices are rounded for display. Status uses the unrounded indices: "
+    "1.3296 shows as 1.330 but is below the 1.33 limit."
+)
 #: Shown for a characteristic whose name is empty or only blanks.
 UNNAMED = "(unnamed)"
 #: Longest note in the summary table (the full reason is in "Not analysed").
@@ -122,11 +128,12 @@ _MARGIN_X = 18 * mm
 _FRAME_WIDTH = _PAGE_WIDTH - 2 * _MARGIN_X
 #: Summary table in the PDF: every column but "Note" (the notes are listed under
 #: the table, so long words are never broken in a narrow column). Widths in mm
-#: add up to the frame width (174 mm); every cell is one plain line. The rank, n and
-#: index columns hold rank 999, n = 9 999 999 and any index (in its shortest form)
-#: without cutting; only the name and unit are cut with "…".
+#: add up to the frame width (174 mm); every cell is one plain line. Rank and n are
+#: always digits: up to 9 999 and 9 999 999 at full size, larger ones in a smaller
+#: font (decision 5). Indices take their shortest form (decision 2). Only the name
+#: and unit are cut with "…".
 _SUMMARY_PDF_COLUMNS = (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
-_SUMMARY_WIDTHS_MM = (8, 32, 14, 14, 11, 12, 15, 15, 15, 15, 23)
+_SUMMARY_WIDTHS_MM = (10, 30, 14, 14, 11, 12, 15, 15, 15, 15, 23)
 _SUMMARY_FONT_SIZE = 7.5
 _SUMMARY_PADDING = 3  # points, left and right
 _INDEX_COLUMNS = (6, 7, 8, 9)
@@ -156,8 +163,9 @@ def _name(result: "CharacteristicResult") -> str:
 
 
 def _shown_name(name: str) -> str:
-    """A name for display: :data:`UNNAMED` when it is empty or only blanks."""
-    return name if name.strip() else UNNAMED
+    """A name for display: :data:`UNNAMED` when it is empty, only blanks, or nothing
+    is left of it once cleaned (e.g. only soft hyphens)."""
+    return name if clean_text(name).strip() else UNNAMED
 
 
 def _note(result: "CharacteristicResult") -> str:
@@ -246,27 +254,33 @@ def _fits(text: str, width: float, font: str, size: float) -> bool:
 
 
 def _fit_number(value: object, width: float, font: str, size: float) -> str:
-    """A number cell that fits its column without cutting a digit.
+    """An index cell that fits its column without cutting a digit (decision 2).
 
-    Indices: 3 decimals, then fewer decimals (``-2949.123`` -> ``-2949.1`` ->
-    ``-2949``), then the exponent form (``3.3e+08``, ``-1e+300``); no
-    thousands separator. Missing and non-finite values as in the table
-    (``n/a``, ``+inf``, ``-inf``, ``NaN``). Whole numbers (rank, n) as digits.
+    3 decimals, then fewer decimals (``-2949.123`` -> ``-2949.1`` -> ``-2949``),
+    then the exponent form (``3.3e+08``, ``-1e+300``); no thousands separator.
+    Missing and non-finite values as in the table (``n/a``, ``+inf``, ``-inf``,
+    ``NaN``). When nothing fits, the shortest exponent form (never ``…``).
     """
     if value is None or isinstance(value, bool):
         return _num(value, 3)
-    if isinstance(value, int):
-        candidates = [str(value)] + [format(value, spec) for spec in (".3g", ".2g", ".1g", ".0e")]
-    else:
-        x = float(value)
-        if not math.isfinite(x):
-            return _num(x, 3)
-        candidates = [format(x, f".{d}f") for d in (3, 1, 0)]   # decision 2: 3, then 1, then 0
-        candidates += [format(x, spec) for spec in (".3g", ".2g", ".1g", ".0e")]
+    x = float(value)
+    if not math.isfinite(x):
+        return _num(x, 3)
+    candidates = [format(x, f".{d}f") for d in (3, 1, 0)]   # decision 2: 3, then 1, then 0
+    candidates += [format(x, spec) for spec in (".3g", ".2g", ".1g", ".0e")]
     for text in candidates:
         if _fits(text, width, font, size):
             return text
-    return candidates[-1]  # the columns are sized so that this never happens (tested)
+    return candidates[-1]
+
+
+def _whole_number(value: int, width: float, font: str, size: float) -> tuple[str, float]:
+    """A rank or count in digits (decision 5), and the font size that fits it in ``width``."""
+    text = str(int(value))
+    full = stringWidth(text, font, size)
+    if full <= width:
+        return text, size
+    return text, size * width / full * 0.999   # smaller font, never an exponent or a cut
 
 
 def _summary_flowable(study: "StudyOutcome") -> list:
@@ -280,18 +294,21 @@ def _summary_flowable(study: "StudyOutcome") -> list:
         [fit_width(header[c], widths[k] - 2 * _SUMMARY_PADDING, FONT_BOLD, size)
          for k, c in enumerate(_SUMMARY_PDF_COLUMNS)]
     ]
-    for row, raw_row in zip(rows, raw):
+    shrink: list[tuple[int, int, float]] = []   # (column, row, font size) of shrunk cells
+    for r, (row, raw_row) in enumerate(zip(rows, raw), start=1):
         cells: list[object] = []
         for k, c in enumerate(_SUMMARY_PDF_COLUMNS):
             room = widths[k] - 2 * _SUMMARY_PADDING
             font = FONT_BOLD if (c == 10 and raw_row["status"] in _STATUS_COLOURS) else FONT_REGULAR
             if c in _INDEX_COLUMNS:
                 cells.append(_fit_number(raw_row[keys[c - 6]], room, font, size))
-            elif c == 0:
-                cells.append(_fit_number(int(raw_row["rank"]), room, font, size))
+            elif c in (0, 3) and raw_row["rank" if c == 0 else "n"] is not None:
+                text, cell_size = _whole_number(raw_row["rank" if c == 0 else "n"], room, font, size)
+                cells.append(text)
+                if cell_size != size:
+                    shrink.append((k, r, cell_size))
             elif c == 3:
-                n = raw_row["n"]
-                cells.append(NA if n is None else _fit_number(int(n), room, font, size))
+                cells.append(NA)
             else:
                 cells.append(fit_width(row[c], room, font, size))
         data.append(cells)
@@ -302,12 +319,14 @@ def _summary_flowable(study: "StudyOutcome") -> list:
         ("LEFTPADDING", (0, 0), (-1, -1), _SUMMARY_PADDING),
         ("RIGHTPADDING", (0, 0), (-1, -1), _SUMMARY_PADDING),
     ])
+    for k, r, cell_size in shrink:
+        table.setStyle([("FONTSIZE", (k, r), (k, r), cell_size)])
     for i, raw_row in enumerate(raw, start=1):
         colour = _STATUS_COLOURS.get(str(raw_row["status"]))
         if colour is not None:
             table.setStyle([("TEXTCOLOR", (10, i), (10, i), colour),
                             ("FONTNAME", (10, i), (10, i), FONT_BOLD)])
-    out: list = [table]
+    out: list = [table, Spacer(1, 1 * mm), _p(ROUNDING_NOTE, _U_SMALL)]
     # Notes for analysed characteristics (failure reasons are in "Not analysed").
     noted = [(row, raw_row) for row, raw_row in zip(rows, raw)
              if raw_row["note"] and raw_row["status"] != "failed"]

@@ -538,11 +538,57 @@ class TestSummaryLayout:
                 elif not math.isfinite(x):
                     assert cell in ("+inf", "-inf", "NaN")
                 else:
-                    assert float(cell) == pytest.approx(x, rel=0.5, abs=1e-300), (cell, x)
+                    # the shortest form keeps one significant digit: within 5 %, or the
+                    # 3-decimal rounding of a tiny value
+                    assert float(cell) == pytest.approx(x, rel=0.05, abs=5e-4), (cell, x)
         cells = {raw["cp"]: row[6] for row, raw in zip(table._cellvalues[1:], fake)}
         assert cells[-2949.123] == "-2949.1"          # fewer decimals before an exponent
         assert cells[1248.677] == "1248.677"          # no thousands separator
         assert cells[-0.125] == "-0.125"
+
+    def test_ranks_and_counts_are_always_digits(self, wide_study, monkeypatch):
+        # Decision 5: rank and n in digits, never an exponent; 4-digit ranks and
+        # 7-digit n at full size, larger ones in a smaller font, all inside the cell.
+        from reportlab.pdfbase.pdfmetrics import stringWidth
+
+        from app.reporting import study_pdf
+
+        ranks = [1000, 1101, 9999, 12345, 999]
+        counts = [10_000_000, 9_999_999, 123_456_789, 1_048_576, 120_000]
+        real = study_pdf.summary_rows(wide_study)
+        fake = [dict(row, rank=ranks[k % 5], n=counts[k % 5]) for k, row in enumerate(real)]
+        monkeypatch.setattr(study_pdf, "summary_rows", lambda study: fake)
+        table = _summary(study_pdf._summary_flowable(wide_study))
+        widths = table._colWidths
+        for r, (row, raw) in enumerate(zip(table._cellvalues[1:], fake), start=1):
+            assert row[0] == str(raw["rank"]) and row[3] == str(raw["n"])
+            for c in (0, 3):
+                st = table._cellStyles[r][c]
+                room = widths[c] - st.leftPadding - st.rightPadding
+                assert stringWidth(row[c], st.fontname, st.fontsize) <= room + 1e-6, (row[c], st.fontsize)
+                full = len(row[c]) <= (4 if c == 0 else 7)
+                assert (st.fontsize == study_pdf._SUMMARY_FONT_SIZE) is full, (row[c], st.fontsize)
+        assert sum(widths) <= _FRAME_WIDTH + 1e-6
+
+    def test_index_fallback_is_the_exponent_form(self):
+        from app.reporting import study_pdf
+        from app.reporting.fonts import FONT_REGULAR
+
+        # a column too narrow for every form: the shortest exponent form, never "…"
+        assert study_pdf._fit_number(-2949.123, 5.0, FONT_REGULAR, 7.5) == "-3e+03"
+        assert study_pdf._fit_number(3.3e8, 5.0, FONT_REGULAR, 7.5) == "3e+08"
+
+    def test_rounding_note_under_the_table(self, study, pages):
+        front = _front(pages)
+        assert _squash("Status uses the unrounded indices") in _squash(front)
+        assert _squash("1.3296 shows as 1.330") in _squash(front)
+
+    def test_soft_hyphen_only_name_is_unnamed(self):
+        s = run_study(_frame({"\u00ad": _normal(1, 10.0, 0.3, 100)}),
+                      [CharacteristicSpec("\u00ad", lsl=8.0, usl=12.0)])
+        story, data = _captured_story(s)
+        assert _summary(story)._cellvalues[1][1] == UNNAMED
+        assert f"1. {UNNAMED}" in " ".join(_pages(data))
 
     def test_large_n_end_to_end(self):
         s = run_study(_frame({"Big": _normal(3, 10.0, 0.3, 120_000)}),
