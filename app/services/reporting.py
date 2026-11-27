@@ -14,7 +14,8 @@ from __future__ import annotations
 
 from typing import Sequence
 
-from app.data.validation import DetailedCleaning
+from app.data.validation import DetailedCleaning, RowRecord, RowStatus
+from app.i18n import DEFAULT_LANG, check_lang, t
 from app.reporting.bundle import AnalysisBundle, ExportMeta, MethodologyInfo
 from app.services.analysis import AnalysisOutcome, ChartKind
 from app.spc.rules import RuleSet
@@ -34,9 +35,33 @@ def chart_type_label(kind: ChartKind) -> str:
     return _CHART_TYPE_LABELS[ChartKind(kind)]
 
 
-def dropped_subgroup_note(first: int, last: int) -> str:
+def dropped_subgroup_note(first: int, last: int, lang: str = DEFAULT_LANG) -> str:
     """Exclusion note for a subgroup block left out because it was incomplete."""
-    return f"Rows {first}-{last}: subgroup excluded because it was incomplete."
+    return t("note.dropped_subgroup", lang, first=first, last=last)
+
+
+#: Catalogue key of the reason for each excluded row status (app.data.validation).
+_REASON_KEYS = {
+    RowStatus.MISSING: "note.reason.missing",
+    RowStatus.NON_NUMERIC: "note.reason.non_numeric",
+    RowStatus.NON_FINITE: "note.reason.non_finite",
+}
+
+
+def _row_reason(record: RowRecord, lang: str) -> str:
+    """Why a row was excluded, in ``lang``.
+
+    English is the cleaning layer's own text. Another language rebuilds it
+    from the row status (and, for a cell that is not a number, the cell's
+    ``repr`` as the cleaning layer quotes it); a status without a known text
+    keeps the cleaning layer's text.
+    """
+    key = _REASON_KEYS.get(record.status)
+    if lang == DEFAULT_LANG or key is None:
+        return record.reason
+    if record.status is RowStatus.NON_NUMERIC:
+        return t(key, lang, raw=repr(record.raw))
+    return t(key, lang)
 
 
 def bundle_from_outcome(
@@ -48,6 +73,7 @@ def bundle_from_outcome(
     chart_kind: ChartKind,
     rule_set: RuleSet,
     dropped_subgroups: Sequence[tuple[int, int]] = (),
+    lang: str = DEFAULT_LANG,
 ) -> AnalysisBundle:
     """The export bundle for one successful analysis with a specification.
 
@@ -60,10 +86,14 @@ def bundle_from_outcome(
     counted as excluded and explained in the exclusion notes. With no dropped
     blocks the bundle is exactly the one the capability page has always built.
 
+    ``lang`` is the language of the exclusion notes and of the control-limit
+    description (the analysis texts are in ``outcome``'s own language).
+
     Raises ``ValueError`` when the outcome has no capability or interpretation
     (no specification, or a failed analysis), or when ``values`` does not match
     the rows the cleaning and the dropped blocks leave.
     """
+    check_lang(lang)
     if outcome.capability is None or outcome.interpretation is None:
         raise ValueError(
             "A report bundle needs a capability report and an interpretation; "
@@ -81,8 +111,9 @@ def bundle_from_outcome(
             f"leave {len(indices)} row(s)."
         )
     n_dropped_in_blocks = len(cleaning.used_indices) - len(indices)
-    notes = tuple(f"Row {r.original_index}: {r.reason}" for r in cleaning.excluded)
-    notes += tuple(dropped_subgroup_note(a, b) for a, b in blocks)
+    notes = tuple(t("note.row", lang, row=r.original_index, reason=_row_reason(r, lang))
+                  for r in cleaning.excluded)
+    notes += tuple(dropped_subgroup_note(a, b, lang) for a, b in blocks)
     return AnalysisBundle.from_evaluations(
         meta=meta,
         capability=outcome.capability,
@@ -102,6 +133,6 @@ def bundle_from_outcome(
             n_used=outcome.n_used,
             n_excluded=cleaning.report.n_dropped + n_dropped_in_blocks,
             exclusion_notes=notes,
-            control_limits=outcome.phase.describe() if outcome.phase else None,
+            control_limits=outcome.phase.describe(lang) if outcome.phase else None,
         ),
     )

@@ -10,11 +10,20 @@ from dataclasses import dataclass, field
 from typing import Optional, Sequence
 
 from app.capability.report import CapabilityReport
+from app.i18n import DEFAULT_LANG, has_key, t
 from app.interpret.models import InterpretationReport
 from app.spc.rules import RuleEvaluation, Violation
 from app.statistics.descriptive import DescriptiveSummary
 
 __all__ = ["AnalysisBundle", "ExportMeta", "MethodologyInfo"]
+
+
+def _value(prefix: str, value: Optional[str], lang: str) -> Optional[str]:
+    """A code value (``"subgrouped"``) as the catalogue writes it in ``lang``; unknown codes as given."""
+    if value is None:
+        return None
+    key = f"{prefix}.{value}"
+    return t(key, lang) if has_key(key) else value
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,21 +46,26 @@ class MethodologyInfo:
     exclusion_notes: tuple[str, ...] = field(default_factory=tuple)
     control_limits: Optional[str] = None       # where the limits came from, when not from all the data
 
-    def as_rows(self) -> list[tuple[str, object]]:
-        """Return (label, value) rows for tabular display, omitting None."""
+    def as_rows(self, lang: str = DEFAULT_LANG) -> list[tuple[str, object]]:
+        """Return (label, value) rows for tabular display, omitting None.
+
+        Labels are in ``lang``; so are the data regime, the within-sigma
+        estimator and the rule set (English shows their code values, as
+        before). ``control_limits`` is shown as given.
+        """
         candidates = [
-            ("Data regime", self.data_regime),
-            ("Control chart", self.chart_type),
-            ("Subgroup size (n)", self.subgroup_size),
-            ("Number of subgroups", self.n_subgroups),
-            ("Within-sigma estimator", self.within_estimator),
-            ("SPC rule set", self.rule_set),
-            ("Control limits", self.control_limits),
-            ("Input rows", self.n_input_rows),
-            ("Observations used", self.n_used),
-            ("Observations excluded", self.n_excluded),
+            ("data_regime", _value("regime", self.data_regime, lang)),
+            ("chart_type", self.chart_type),
+            ("subgroup_size", self.subgroup_size),
+            ("n_subgroups", self.n_subgroups),
+            ("within_estimator", _value("estimator", self.within_estimator, lang)),
+            ("rule_set", _value("rule_set", self.rule_set, lang)),
+            ("control_limits", self.control_limits),
+            ("n_input_rows", self.n_input_rows),
+            ("n_used", self.n_used),
+            ("n_excluded", self.n_excluded),
         ]
-        return [(k, v) for k, v in candidates if v is not None]
+        return [(t(f"meta.{k}", lang), v) for k, v in candidates if v is not None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,19 +81,19 @@ class ExportMeta:
     source_file: Optional[str] = None
     notes: Optional[str] = None
 
-    def as_rows(self) -> list[tuple[str, object]]:
-        """Return (label, value) rows for tabular export, omitting None."""
+    def as_rows(self, lang: str = DEFAULT_LANG) -> list[tuple[str, object]]:
+        """Return (label, value) rows for tabular export, omitting None; labels in ``lang``."""
         candidates = [
-            ("Characteristic", self.characteristic),
-            ("Unit", self.unit),
-            ("Part ID", self.part_id),
-            ("Machine", self.machine),
-            ("Operator", self.operator),
-            ("Timestamp", self.timestamp),
-            ("Source file", self.source_file),
-            ("Notes", self.notes),
+            ("characteristic", self.characteristic),
+            ("unit", self.unit),
+            ("part_id", self.part_id),
+            ("machine", self.machine),
+            ("operator", self.operator),
+            ("timestamp", self.timestamp),
+            ("source_file", self.source_file),
+            ("notes", self.notes),
         ]
-        return [(k, v) for k, v in candidates if v is not None]
+        return [(t(f"meta.{k}", lang), v) for k, v in candidates if v is not None]
 
 
 @dataclass(frozen=True, slots=True)

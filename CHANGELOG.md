@@ -59,6 +59,14 @@
 - **Example study and sample report**: `examples/study_shaft.xlsx` (synthetic
   turned-shaft data, made by `tools/make_sample_study.py`) and its report
   `docs/samples/study_shaft_en.pdf`.
+- **Turkish reports**: the capability and study PDFs take a language
+  (`build_pdf_bytes(..., lang="tr")`, `build_study_pdf_bytes(...)` in the
+  study's language); every fixed text comes from the message catalogue, numbers
+  use the decimal comma, and the texts of the lower layers (rule names,
+  reliability warnings, confidence-interval caveats, the normality note,
+  exclusion notes, chart titles, axes and legend) are translated in the report
+  layer. The calculations appendix and the bibliography stay in English. The
+  English reports are unchanged.
 
 ## 0.5.0 (2026-11-20)
 

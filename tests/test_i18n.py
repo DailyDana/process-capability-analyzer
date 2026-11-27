@@ -95,7 +95,7 @@ class TestCatalogues:
         # Fragments that are the same in both languages (abbreviations, names).
         same_by_design = {
             "term.limit.lsl", "term.limit.usl", "term.limit.nominal", "term.chart.imr",
-            "phase.left_out_item",
+            "phase.left_out_item", "warn.detail",
         }
         same = [k for k in EN if EN[k] == TR[k] and k not in same_by_design]
         assert not same

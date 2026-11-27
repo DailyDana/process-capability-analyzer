@@ -394,4 +394,472 @@ CATALOG: dict[str, str] = {
         "No characteristics were specified, so there is nothing to analyse."
     ),
     "study.err.none_analysed": "None of the {n} characteristic(s) could be analysed.",
+    # ------------------------------------------------------------------
+    # PDF reports (app.reporting.pdf_report, app.reporting.study_pdf).
+    # Values used in a Paragraph are ReportLab markup (trusted; untrusted
+    # parts enter through placeholders, already escaped); table labels and
+    # cells are plain text.
+    # ------------------------------------------------------------------
+    "pdf.truncated": " … [truncated, {n} more characters]",
+    "pdf.kv.field": "Field",
+    "pdf.kv.value": "Value",
+    "pdf.cover.title": "SPC / Process Capability Analysis Report",
+    "pdf.cover.generated": "Report generated",
+    "pdf.cover.sample_size": "Sample size (N)",
+    "pdf.cover.stability": "Process stability",
+    "pdf.cover.cpk": "Cpk (within)",
+    "pdf.cover.ppk": "Ppk (overall)",
+    "pdf.cover.stab.not_assessed": "NOT ASSESSED",
+    "pdf.cover.stab.stable": "STABLE",
+    "pdf.cover.stab.unstable": "UNSTABLE",
+    "pdf.cover.executive_summary": "Executive summary",
+    "pdf.cover.stability_caution": (
+        "<font color='{red}'><b>Stability caution:</b> the process is out "
+        "of statistical control. Capability and performance indices in this "
+        "report are reported unchanged but must not be interpreted as "
+        "reliable evidence of future process performance until the special "
+        "causes are removed.</font>"
+    ),
+    "pdf.cover.severity": (
+        "Overall interpretation severity: "
+        "<b>{severity}</b>. Full statistical "
+        "conclusions and engineering recommendations appear in sections 5-6."
+    ),
+    "pdf.meth.h": "1. Data &amp; Methodology",
+    "pdf.meth.observations": "Observations analysed",
+    "pdf.meth.n_subgroups": "Number of subgroups",
+    "pdf.meth.nominal": "Nominal / target",
+    "pdf.meth.unit": "Measurement unit",
+    "pdf.meth.spec_type": "Specification type",
+    "pdf.meth.two_sided": "two-sided",
+    "pdf.meth.one_sided": "one-sided",
+    "pdf.meth.excluded_h": "Excluded observations",
+    "pdf.meth.excluded_more": (
+        "… and {hidden} more excluded observation notes not listed "
+        "(all are counted in the table above)."
+    ),
+    "pdf.desc.h": "2. Descriptive Statistics",
+    "pdf.desc.none": "Descriptive statistics were not provided.",
+    "pdf.desc.mean": "Mean",
+    "pdf.desc.median": "Median",
+    "pdf.desc.std": "Standard deviation (s)",
+    "pdf.desc.variance": "Variance",
+    "pdf.desc.min": "Minimum",
+    "pdf.desc.max": "Maximum",
+    "pdf.desc.range": "Range",
+    "pdf.desc.note": (
+        "Sample statistics with Bessel's correction (ddof = 1). Values are "
+        "rounded for display; all calculations retain full precision."
+    ),
+    "pdf.spc.h": "3. SPC Analysis",
+    "pdf.spc.not_assessed": "Process stability was not assessed for this analysis.",
+    "pdf.spc.stable": (
+        "<font color='{green}'><b>Process is statistically STABLE</b> — no "
+        "control-rule violations detected.</font>"
+    ),
+    "pdf.spc.unstable": (
+        "<font color='{red}'><b>Process is statistically UNSTABLE</b> — "
+        "{n} violation(s); rules triggered: "
+        "{rules}.</font>"
+    ),
+    "pdf.spc.cl": "Center line (CL)",
+    "pdf.spc.ucl": "Upper control limit (UCL)",
+    "pdf.spc.lcl": "Lower control limit (LCL)",
+    "pdf.spc.points": "Points plotted",
+    "pdf.spc.beyond": "Points beyond limits",
+    "pdf.spc.violations_h": "Rule violations",
+    "pdf.spc.no_violations": "No SPC rule violations detected.",
+    "pdf.viol.rule_id": "Rule ID",
+    "pdf.viol.rule_name": "Rule name",
+    "pdf.viol.rule_set": "Rule set",
+    "pdf.viol.direction": "Direction",
+    "pdf.viol.affected": "Affected obs.",
+    "pdf.viol.explanation": "Explanation",
+    "pdf.viol.more": " … (+{n} more)",
+    "pdf.cap.h": "4. Capability &amp; Performance",
+    "pdf.cap.important": (
+        "<font color='{red}'><b>Important:</b> the process is unstable; "
+        "the indices below do not constitute trustworthy evidence of future "
+        "performance (see section 3).</font>"
+    ),
+    "pdf.cap.within_h": "Within-subgroup capability (short-term)",
+    "pdf.cap.within_note": (
+        "Estimated from within-subgroup variation only — the process's inherent "
+        "capability if it held still. Question answered: <i>can the stable "
+        "process meet the specification?</i>"
+    ),
+    "pdf.cap.no_within": (
+        "No within-subgroup sigma was available for this data regime; "
+        "Cp/Cpk are not reported."
+    ),
+    "pdf.cap.sigma_within": "sigma (within)",
+    "pdf.cap.zbench_within": "Sigma level / Z-bench (within)",
+    "pdf.cap.dpmo_within": "DPMO (within)",
+    "pdf.cap.overall_h": "Overall process performance (long-term)",
+    "pdf.cap.overall_note": (
+        "Estimated from the total variation of all observations, including "
+        "drift and shifts between subgroups. Question answered: <i>how did the "
+        "process actually perform over the whole study?</i>"
+    ),
+    "pdf.cap.sigma_overall": "sigma (overall)",
+    "pdf.cap.zbench_overall": "Sigma level / Z-bench (overall)",
+    "pdf.cap.dpmo_overall": "DPMO (overall)",
+    "pdf.cap.ci_h": "Cpk confidence interval",
+    "pdf.cap.ci": (
+        "Approximate {conf} interval: "
+        "[{lower}, {upper}] "
+        "(Bissell 1990 / Montgomery large-sample normal approximation — "
+        "<b>not an exact interval</b>)."
+    ),
+    "pdf.cap.warnings_h": "Reliability warnings",
+    "pdf.norm.label": "Normality:",
+    "pdf.norm.not_rejected": "not rejected",
+    "pdf.norm.rejected": "REJECTED",
+    "pdf.norm.untestable": "not testable",
+    "pdf.concl.h": "5. Statistical Conclusions",
+    "pdf.concl.note": (
+        "Factual statements produced by the deterministic rule-based "
+        "interpretation engine. These describe what the numbers say; they "
+        "contain no advice."
+    ),
+    "pdf.concl.code": "Code",
+    "pdf.concl.topic": "Topic",
+    "pdf.concl.severity": "Severity",
+    "pdf.concl.text": "Conclusion",
+    "pdf.rec.h": "6. Engineering Recommendations",
+    "pdf.rec.note": (
+        "Suggested actions tied to the identified conditions. These are "
+        "engineering judgments, <b>not statistical facts</b>; each cites the "
+        "conclusion that triggered it."
+    ),
+    "pdf.rec.none": "No specific actions are indicated.",
+    "pdf.rec.code": "Code",
+    "pdf.rec.trigger": "Trigger",
+    "pdf.rec.severity": "Severity",
+    "pdf.rec.text": "Recommended action",
+    "pdf.app.h": "7. Technical Appendix",
+    "pdf.app.intro": (
+        "The complete controlled methodology — every formula, constant, "
+        "assumption, convention flag, and literature reference used by this "
+        "analysis — is maintained in the project document "
+        "<b>docs/FORMULAS.md</b>. That document is the single authoritative "
+        "source; this appendix summarizes the conventions relevant to reading "
+        "this report and deliberately does not duplicate the formula "
+        "derivations."
+    ),
+    "pdf.app.sigmas": (
+        "<b>Cp/Cpk vs Pp/Ppk:</b> Cp/Cpk use within-subgroup (short-term) sigma "
+        "(R-bar/d2, S-bar/c4, pooled, or MR-bar/d2 depending on regime); Pp/Ppk "
+        "use the overall (long-term) sample standard deviation of all pooled "
+        "observations. They are never interchanged."
+    ),
+    "pdf.app.stability_first": (
+        "<b>Stability before capability:</b> SPC control rules are evaluated "
+        "before capability. Capability indices computed on an unstable process "
+        "are reported but explicitly caveated."
+    ),
+    "pdf.app.limits": (
+        "<b>Control limits:</b> Shewhart 3-sigma limits from the published "
+        "control-chart constants (Montgomery Appendix VI / ASTM STP-15D), "
+        "computed by the validated limit calculators."
+    ),
+    "pdf.app.run_rules": (
+        "<b>Run rules:</b> Western Electric (4 rules) and Nelson (8 rules) are "
+        "implemented as distinct sets with their canonical run lengths "
+        "(e.g. WE4 = 8 points on one side; Nelson N2 = 9)."
+    ),
+    "pdf.app.ci": (
+        "<b>Cpk confidence interval:</b> Bissell (1990) / Montgomery eq. {eq} "
+        "large-sample normal approximation; approximate by construction and "
+        "invalid under non-normality or instability (caveats attached)."
+    ),
+    "pdf.app.bands": (
+        "<b>Capability bands</b> (inadequate &lt; {marginal_min} ≤ marginal &lt; {capable_min} ≤ "
+        "capable &lt; {excellent_min} ≤ excellent) are configurable engineering "
+        "interpretation conventions, not universal statistical laws."
+    ),
+    "pdf.app.zero_variation": (
+        "<b>Zero variation:</b> indices are reported as +inf sentinels with a "
+        "gauge-resolution warning; they are never silently dropped."
+    ),
+    "pdf.app.references": "Primary references: ",
+    "pdf.calc.h": "8. Calculations",
+    "pdf.calc.intro": (
+        "Each reported index, with its formula, the inputs filled in and the source. "
+        "Numbers are shown to {digits} significant digits; the results are computed at full precision."
+    ),
+    "pdf.calc.quantity": "Quantity",
+    "pdf.calc.formula": "Formula",
+    "pdf.calc.numbers": "With the numbers",
+    "pdf.calc.value": "Value",
+    "pdf.calc.source": "Source",
+    # Study report (app.reporting.study_pdf)
+    "pdf.study.title": "Process Capability Study",
+    "pdf.study.unnamed": "(unnamed)",
+    "pdf.study.page": "Page {n}",
+    "pdf.study.summary_h": "Summary",
+    "pdf.study.summary_note": (
+        "Worst first: by status, then by the smaller of Cpk and Ppk. "
+        "Cp/Cpk use the within-subgroup sigma, Pp/Ppk the overall sigma."
+    ),
+    "pdf.study.rounding": (
+        "Indices are rounded for display. Status uses the unrounded indices: "
+        "{raw} shows as {shown} but is below the {limit} limit."
+    ),
+    "pdf.study.col.name": "Characteristic",
+    "pdf.study.col.unit": "Unit",
+    "pdf.study.col.chart": "Chart",
+    "pdf.study.col.stable": "Stable",
+    "pdf.study.col.status": "Status",
+    "pdf.study.col.note": "Note",
+    "pdf.study.yes": "yes",
+    "pdf.study.no": "no",
+    "pdf.study.dropped.one": "{k} incomplete subgroup left out",
+    "pdf.study.dropped.many": "{k} incomplete subgroups left out",
+    "pdf.study.small_sample": "small sample (n = {n})",
+    "pdf.study.more.notes": "… and {n} more notes not listed.",
+    "pdf.study.more.columns": "… and {n} more columns not listed.",
+    "pdf.study.more.characteristics": "… and {n} more characteristics not listed.",
+    "pdf.study.part_id": "Part ID",
+    "pdf.study.customer": "Customer",
+    "pdf.study.prepared_by": "Prepared by",
+    "pdf.study.source_file": "Source file",
+    "pdf.study.characteristics": "Characteristics",
+    "pdf.study.unspecified": "Columns without a specification",
+    "pdf.study.loader_notes": "Notes from reading the files",
+    "pdf.study.notes_h": "Notes",
+    "pdf.study.not_analysed_h": "Not analysed",
+    "pdf.study.failed_intro": "These characteristics have a specification but could not be analysed:",
+    "pdf.study.no_reason": "No reason was given.",
+    "pdf.study.unspecified_intro": (
+        "These data columns have no row in the specification table and were not analysed:"
+    ),
+    "pdf.study.loader_intro": (
+        "What the loader noticed in the data and specification files "
+        "(values it could not read with certainty, ignored columns, rows with errors)."
+    ),
+    "pdf.study.status": "Status:",
+    # Status of a characteristic in a study (StudyStatus.value), worst first
+    "status.failed": "Not analysed",
+    "status.indeterminate": "Not assessable",
+    "status.unstable": "Unstable",
+    "status.not_capable": "Not capable",
+    "status.marginal": "Marginal",
+    "status.capable": "Capable",
+    # Report metadata rows (app.reporting.bundle)
+    "meta.characteristic": "Characteristic",
+    "meta.unit": "Unit",
+    "meta.part_id": "Part ID",
+    "meta.machine": "Machine",
+    "meta.operator": "Operator",
+    "meta.timestamp": "Timestamp",
+    "meta.source_file": "Source file",
+    "meta.notes": "Notes",
+    "meta.data_regime": "Data regime",
+    "meta.chart_type": "Control chart",
+    "meta.subgroup_size": "Subgroup size (n)",
+    "meta.n_subgroups": "Number of subgroups",
+    "meta.within_estimator": "Within-sigma estimator",
+    "meta.rule_set": "SPC rule set",
+    "meta.control_limits": "Control limits",
+    "meta.n_input_rows": "Input rows",
+    "meta.n_used": "Observations used",
+    "meta.n_excluded": "Observations excluded",
+    # Enum values shown in reports; English shows the value itself
+    "regime.subgrouped": "subgrouped",
+    "regime.individuals": "individuals",
+    "regime.unordered": "unordered",
+    "estimator.auto": "auto",
+    "estimator.rbar_d2": "rbar_d2",
+    "estimator.sbar_c4": "sbar_c4",
+    "estimator.pooled": "pooled",
+    "estimator.mr_d2": "mr_d2",
+    "rule_set.western_electric": "western_electric",
+    "rule_set.nelson": "nelson",
+    "rule_set.all": "all",
+    "direction.upper": "upper",
+    "direction.lower": "lower",
+    "direction.up": "up",
+    "direction.down": "down",
+    "direction.none": "none",
+    "severity.info": "info",
+    "severity.notice": "notice",
+    "severity.warning": "warning",
+    "severity.critical": "critical",
+    "severity_upper.info": "INFO",
+    "severity_upper.notice": "NOTICE",
+    "severity_upper.warning": "WARNING",
+    "severity_upper.critical": "CRITICAL",
+    "topic.stability": "stability",
+    "topic.capability": "capability",
+    "topic.performance": "performance",
+    "topic.centering": "centering",
+    "topic.within_vs_overall": "within_vs_overall",
+    "topic.spec_margin": "spec_margin",
+    "topic.one_sided_spec": "one_sided_spec",
+    "topic.sample_size": "sample_size",
+    "topic.normality": "normality",
+    "topic.confidence_interval": "confidence_interval",
+    "topic.rule_violations": "rule_violations",
+    "topic.zero_variation": "zero_variation",
+    "topic.sigma_level": "sigma_level",
+    "topic.independence": "independence",
+    "topic.measurement_system": "measurement_system",
+    "topic.discrimination": "discrimination",
+    "topic.measurement_consistency": "measurement_consistency",
+    # Run rules (app.spc.rules): name and fixed definition, by rule ID
+    "rule.WE1.name": "One point beyond 3 sigma",
+    "rule.WE1.text": (
+        "A single point beyond a control limit (3 sigma) indicates a special cause."
+    ),
+    "rule.WE2.name": "Two of three consecutive points beyond 2 sigma (same side)",
+    "rule.WE2.text": (
+        "Two of three consecutive points lie beyond 2 sigma on the same side of the center line."
+    ),
+    "rule.WE3.name": "Four of five consecutive points beyond 1 sigma (same side)",
+    "rule.WE3.text": (
+        "Four of five consecutive points lie beyond 1 sigma on the same side of the center line."
+    ),
+    "rule.WE4.name": "Eight consecutive points on one side of the center line",
+    "rule.WE4.text": "Eight or more consecutive points lie on the same side of the center line.",
+    "rule.N1.name": "One point beyond 3 sigma",
+    "rule.N1.text": (
+        "A single point beyond a control limit (3 sigma) indicates a special cause."
+    ),
+    "rule.N2.name": "Nine consecutive points on one side of the center line",
+    "rule.N2.text": "Nine or more consecutive points lie on the same side of the center line.",
+    "rule.N3.name": "Six consecutive points steadily increasing or decreasing",
+    "rule.N3.text": (
+        "Six or more consecutive points are steadily increasing or decreasing, indicating a trend."
+    ),
+    "rule.N4.name": "Fourteen consecutive points alternating up and down",
+    "rule.N4.text": (
+        "Fourteen or more consecutive points alternate up and down, indicating "
+        "over-adjustment or systematic oscillation."
+    ),
+    "rule.N5.name": "Two of three consecutive points beyond 2 sigma (same side)",
+    "rule.N5.text": (
+        "Two of three consecutive points lie beyond 2 sigma on the same side of the center line."
+    ),
+    "rule.N6.name": "Four of five consecutive points beyond 1 sigma (same side)",
+    "rule.N6.text": (
+        "Four of five consecutive points lie beyond 1 sigma on the same side of the center line."
+    ),
+    "rule.N7.name": "Fifteen consecutive points within 1 sigma of the center line",
+    "rule.N7.text": (
+        "Fifteen or more consecutive points lie within 1 sigma of the center line, "
+        "suggesting stratification or control limits that are too wide."
+    ),
+    "rule.N8.name": "Eight consecutive points with none within 1 sigma",
+    "rule.N8.text": (
+        "Eight or more consecutive points lie outside 1 sigma on both sides of the "
+        "center line with none in Zone C, suggesting a mixture of two distributions."
+    ),
+    # Control-chart texts (app.charts), by ChartType value
+    "chart.title.xbar_r": "X-bar chart (X-bar / R)",
+    "chart.title.xbar_s": "X-bar chart (X-bar / S)",
+    "chart.title.r": "R chart",
+    "chart.title.s": "S chart",
+    "chart.title.individuals": "Individuals chart (I-MR)",
+    "chart.title.moving_range": "Moving range chart (I-MR)",
+    "chart.x.subgroup": "Subgroup",
+    "chart.x.observation": "Observation",
+    "chart.y.xbar_r": "Subgroup mean",
+    "chart.y.xbar_s": "Subgroup mean",
+    "chart.y.r": "Subgroup range",
+    "chart.y.s": "Subgroup std dev",
+    "chart.y.individuals": "Individual value",
+    "chart.y.moving_range": "Moving range",
+    "chart.legend.in_control": "In-control observation",
+    "chart.legend.beyond": "Beyond control limit",
+    "chart.legend.rule": "Rule violation",
+    # Exclusion notes (app.services.reporting); reasons as app.data.validation writes them
+    "note.row": "Row {row}: {reason}",
+    "note.reason.missing": "Blank or missing value.",
+    "note.reason.non_numeric": "Could not be parsed as a number: {raw}.",
+    "note.reason.non_finite": "Value is infinite (not a valid measurement).",
+    "note.dropped_subgroup": "Rows {first}-{last}: subgroup excluded because it was incomplete.",
+    # Reliability warnings (app.capability.guards), by ReliabilityWarning.code.
+    # The English text is the guard's own message; it is the pattern that
+    # app.i18n.source_text reads the numbers from.
+    "warn.small_sample": (
+        "Only {n} observations (< {min_n}). Capability indices have "
+        "wide sampling variability at this sample size; treat them "
+        "as indicative, not definitive."
+    ),
+    "warn.few_subgroups": (
+        "Only {n} subgroups (< {min_n}). Too few rational subgroups to "
+        "trust the within-subgroup sigma estimate or the stability "
+        "picture."
+    ),
+    "warn.zero_variation": (
+        "Zero observed variation: capability indices are reported as "
+        "+inf. This is almost always a measurement-resolution or "
+        "data-entry artifact rather than a real process; verify the "
+        "gauge and data."
+    ),
+    "warn.non_normal": (
+        "Normality is rejected. Cp/Cpk/Pp/Ppk-to-PPM translation and "
+        "the Cpk confidence interval assume a normal distribution; "
+        "their probability interpretation is unreliable here. "
+        "Use the 'Capability, non-normal' page (percentile method "
+        "on a fitted distribution, or Box-Cox) for Pp/Ppk and PPM "
+        "that do not assume normality."
+    ),
+    "warn.stability_not_verified": (
+        "Process stability has not been verified (SPC control rules "
+        "have not been evaluated). Capability indices are only "
+        "trustworthy for a statistically stable process; confirm "
+        "stability before quoting these numbers."
+    ),
+    "warn.unstable_process": (
+        "The process is statistically UNSTABLE: SPC control rules "
+        "detected out-of-control signals{detail}. Capability/"
+        "performance indices assume a stable, predictable process, "
+        "so these numbers do NOT establish that the process is "
+        "capable — a high Cpk on an unstable process is not "
+        "trustworthy. The indices are reported unchanged; investigate "
+        "and remove the special causes, then re-assess capability."
+    ),
+    "warn.detail": " ({items})",
+    "warn.detail.location": "location chart: {rules}",
+    "warn.detail.dispersion": "dispersion chart: {rules}",
+    "warn.detail.rules": "rules: {rules}",
+    # Free texts of the capability layer without a code (app.capability):
+    # Cpk confidence-interval caveats and the normality note.
+    "src.ci.small_sample": (
+        "Small sample (N={n} < 30): this asymptotic interval is only a "
+        "rough approximation and may be too narrow."
+    ),
+    "src.ci.within_dof": (
+        "Cpk uses a within-subgroup sigma estimator, so the effective "
+        "degrees of freedom differ from N-1; this interval is a "
+        "first-order approximation only."
+    ),
+    "src.ci.non_normal": (
+        "Normality is rejected for these data; the normal-theory "
+        "interval is not valid and must not be read as exact."
+    ),
+    "src.ci.unstable": (
+        "Process stability is not confirmed; the interval assumes a "
+        "stable, in-control process."
+    ),
+    "src.norm.too_few": "Too few observations (n < 3) to test normality.",
+    "src.norm.zero_variance": "Zero variance: normality is undefined/untestable.",
+    "src.norm.failed": "Shapiro-Wilk failed: {error}.",
+    "src.norm.rejects": (
+        "Shapiro-Wilk rejects normality (p={p} < {alpha}); "
+        "capability-to-PPM translation and the Cpk CI assume normality and "
+        "should be treated as unreliable."
+    ),
+    "src.norm.not_rejected": "Shapiro-Wilk does not reject normality (p={p}).",
+    # Command line (app.cli): progress and result lines
+    "cli.progress.one": "Analysing {k} characteristic and writing the report…",
+    "cli.progress.many": "Analysing {k} characteristics and writing the report…",
+    "cli.report": "Report:  {path}",
+    "cli.summary": "Summary: {path}",
+    "cli.failed": (
+        "{failed} of {total} characteristic(s) could not be analysed; "
+        "the report lists the reasons."
+    ),
 }

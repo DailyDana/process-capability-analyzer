@@ -21,6 +21,8 @@ Visual design
 
 from __future__ import annotations
 
+from typing import Mapping, Optional
+
 import matplotlib
 
 matplotlib.use("Agg")  # headless, deterministic; must precede pyplot import
@@ -55,12 +57,22 @@ def render_chart(
     dpi: int = 150,
     show_zones: bool = True,
     annotate_rules: bool = True,
+    labels: Optional[Mapping[str, str]] = None,
 ) -> Figure:
     """Render a single :class:`ChartModel` to a matplotlib :class:`Figure`.
 
     The caller owns the returned figure (close it with ``plt.close(fig)`` when
     done, or use the ``save_*`` helpers which do not auto-close).
+
+    ``labels`` optionally replaces the legend texts, by key: ``cl``, ``ucl``,
+    ``lcl`` (the whole entry, e.g. ``"UCL = 74,01"``), ``in_control``,
+    ``beyond`` and ``rule``. A missing key keeps the default English text; with
+    ``labels=None`` the chart is exactly as before. The title and axis labels
+    always come from the model.
     """
+    def label(key: str, default: str) -> str:
+        return labels[key] if labels is not None and key in labels else default
+
     fig, ax = plt.subplots(figsize=figsize, dpi=dpi)
 
     positions = model.positions
@@ -73,11 +85,11 @@ def render_chart(
 
     # --- limit + center lines ---
     ax.axhline(model.center_line, color=_COLOR_CL, lw=1.6, zorder=2,
-               label=f"CL = {model.center_line:.4g}")
+               label=label("cl", f"CL = {model.center_line:.4g}"))
     ax.axhline(model.ucl, color=_COLOR_LIMIT, lw=1.3, ls="--", zorder=2,
-               label=f"UCL = {model.ucl:.4g}")
+               label=label("ucl", f"UCL = {model.ucl:.4g}"))
     ax.axhline(model.lcl, color=_COLOR_LIMIT, lw=1.3, ls="--", zorder=2,
-               label=f"LCL = {model.lcl:.4g}")
+               label=label("lcl", f"LCL = {model.lcl:.4g}"))
 
     # --- connecting line + normal points ---
     ax.plot(positions, values, color=_COLOR_NORMAL, lw=1.0, zorder=3)
@@ -87,7 +99,7 @@ def render_chart(
             [p.position for p in normal],
             [p.value for p in normal],
             marker="o", s=28, facecolor=_COLOR_NORMAL, edgecolor="white",
-            linewidths=0.6, zorder=4, label="In-control observation",
+            linewidths=0.6, zorder=4, label=label("in_control", "In-control observation"),
         )
 
     # --- beyond-limit points: red-edged SQUARE ---
@@ -97,7 +109,7 @@ def render_chart(
             [p.position for p in beyond],
             [p.value for p in beyond],
             marker="s", s=70, facecolor=_COLOR_OOC, edgecolor="black",
-            linewidths=1.1, zorder=6, label="Beyond control limit",
+            linewidths=1.1, zorder=6, label=label("beyond", "Beyond control limit"),
         )
 
     # --- rule-violation-only points (not also beyond limit): red-edged TRIANGLE ---
@@ -111,16 +123,15 @@ def render_chart(
             [p.position for p in rule_only],
             [p.value for p in rule_only],
             marker="^", s=64, facecolor="none", edgecolor=_COLOR_OOC,
-            linewidths=1.4, zorder=5, label="Rule violation",
+            linewidths=1.4, zorder=5, label=label("rule", "Rule violation"),
         )
 
     # --- sparse rule-ID annotations on OOC points only ---
     if annotate_rules:
         for p in model.ooc_points:
             if p.violation_ids:
-                label = ",".join(p.violation_ids)
                 ax.annotate(
-                    label,
+                    ",".join(p.violation_ids),
                     (p.position, p.value),
                     textcoords="offset points", xytext=(0, 8),
                     ha="center", fontsize=7, color=_COLOR_OOC, zorder=7,

@@ -44,6 +44,7 @@ from reportlab.platypus import (
 
 from app.data.validation import DetailedCleaning
 from app.explain.derivations import capability_derivations
+from app.i18n import t as _t
 from app.interpret.thresholds import InterpretationThresholds
 from app.reporting import pdf_report
 from app.reporting.bundle import ExportMeta
@@ -291,15 +292,20 @@ def _cleaning_for(request: AnalysisRequest, cleaning: Optional[DetailedCleaning]
 
 
 def _build_pdf(
-    outcome: AnalysisOutcome, request: AnalysisRequest, cleaning: Optional[DetailedCleaning] = None
+    outcome: AnalysisOutcome,
+    request: AnalysisRequest,
+    cleaning: Optional[DetailedCleaning] = None,
+    lang: str = "en",
 ) -> bytes:
     """The PDF the capability page would build for this analysis.
 
     The bundle comes from ``bundle_from_outcome``, the helper the capability
     page calls in section 8, with a fixed ``ExportMeta.timestamp``. The
     report's own "Report generated" line still carries the wall-clock time
-    (masked in ``story_text``).
+    (masked in ``story_text``). ``lang`` is the report's language; the
+    outcome must come from a request in the same language (``request.lang``).
     """
+    assert request.lang == lang, (request.lang, lang)
     assert outcome.ok, outcome.error
     assert outcome.capability is not None and outcome.interpretation is not None, (
         "a PDF needs a specification (capability and interpretation)"
@@ -322,6 +328,7 @@ def _build_pdf(
         cleaning=cleaning,
         chart_kind=request.chart_kind,
         rule_set=request.rule_set,
+        lang=lang,
     )
     data = pdf_report.build_pdf_bytes(
         bundle,
@@ -329,6 +336,7 @@ def _build_pdf(
         derivations=capability_derivations(
             outcome.capability, outcome.within_estimator_used, outcome.within_detail
         ),
+        lang=lang,
     )
     assert data[:5] == b"%PDF-"
     return data
@@ -341,12 +349,12 @@ def pdf_bytes(
     cleaning: Optional[DetailedCleaning] = None,
     lang: str = "en",
 ) -> bytes:
-    """The report as PDF bytes. ``lang`` is accepted for later tasks and ignored for now.
+    """The report as PDF bytes in ``lang`` (the request must be in the same language).
 
     ``cleaning`` is the cleaning result behind ``request``; it may be left out
     only when no row was excluded (see :func:`scenario`).
     """
-    return _build_pdf(outcome, request, cleaning)
+    return _build_pdf(outcome, request, cleaning, lang)
 
 
 def pdf_text(
@@ -423,7 +431,8 @@ def story_text(
     lines = _flowable_lines(captured[0])
     # The cover's "Report generated" row comes from datetime.now() inside the
     # builder, so it is masked unconditionally; no other line is touched.
-    masked = [i for i, line in enumerate(lines) if line.startswith(GENERATED_LABEL + " | ")]
-    assert len(masked) == 1, f"expected one '{GENERATED_LABEL}' row, found {len(masked)}"
-    lines[masked[0]] = f"{GENERATED_LABEL} | {GENERATED_MASK}"
+    label = _t("pdf.cover.generated", lang)   # GENERATED_LABEL in English
+    masked = [i for i, line in enumerate(lines) if line.startswith(label + " | ")]
+    assert len(masked) == 1, f"expected one '{label}' row, found {len(masked)}"
+    lines[masked[0]] = f"{label} | {GENERATED_MASK}"
     return lines

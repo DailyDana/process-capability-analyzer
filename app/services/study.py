@@ -438,6 +438,7 @@ def _analyse_one(
         chart_kind=kind,
         rule_set=options.rule_set,
         dropped_subgroups=dropped,
+        lang=lang,
     )
     return CharacteristicResult(
         spec=spec,

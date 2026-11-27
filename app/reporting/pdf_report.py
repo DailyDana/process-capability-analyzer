@@ -27,6 +27,7 @@ from datetime import datetime, timezone
 from typing import Optional, Sequence
 from xml.sax.saxutils import escape as _xml_escape
 
+from matplotlib.ticker import ScalarFormatter
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_LEFT
 from reportlab.lib.pagesizes import A4
@@ -46,8 +47,10 @@ from reportlab.platypus import (
 )
 
 from app.charts import render as chart_render
-from app.charts.model import ChartPairModel
+from app.charts.model import ChartModel, ChartPairModel
 from app.explain.derivations import Derivation, ascii_rows
+from app.i18n import DEFAULT_LANG, check_lang, fmt_pct, fmt_spec, has_key, t
+from app.i18n.source_text import localize_source_text
 from app.reporting.bundle import AnalysisBundle
 from app.reporting.fonts import (
     FONT_BOLD,
@@ -153,21 +156,21 @@ def clean_text(value: object) -> str:
     return "".join(out)
 
 
-def clip_text(text: str, limit: int) -> str:
-    """``text`` cut to ``limit`` characters, with a visible mark when it was cut."""
+def clip_text(text: str, limit: int, lang: str = DEFAULT_LANG) -> str:
+    """``text`` cut to ``limit`` characters, with a visible mark (in ``lang``) when it was cut."""
     if len(text) <= limit:
         return text
-    return f"{text[:limit]} … [truncated, {len(text) - limit:,} more characters]"
+    return text[:limit] + t("pdf.truncated", lang, n=_count(len(text) - limit, lang))
 
 
-def para_text(value: object, limit: int = PARAGRAPH_TEXT_LIMIT) -> str:
+def para_text(value: object, limit: int = PARAGRAPH_TEXT_LIMIT, lang: str = DEFAULT_LANG) -> str:
     """Untrusted text for a Paragraph: cleaned, clipped, then XML-escaped."""
-    return _xml_escape(clip_text(clean_text(value), limit))
+    return _xml_escape(clip_text(clean_text(value), limit, lang))
 
 
-def cell_text(value: object, limit: int = CELL_TEXT_LIMIT) -> str:
+def cell_text(value: object, limit: int = CELL_TEXT_LIMIT, lang: str = DEFAULT_LANG) -> str:
     """Untrusted text for a plain table cell: cleaned and clipped, not escaped."""
-    return clip_text(clean_text(value), limit)
+    return clip_text(clean_text(value), limit, lang)
 
 
 def fit_width(text: str, width: float, font: str = FONT_REGULAR, size: float = 8) -> str:
@@ -191,7 +194,7 @@ def fit_width(text: str, width: float, font: str = FONT_REGULAR, size: float = 8
 
 
 def budgeted(items: Sequence[object], max_items: int, max_chars: int = LIST_TEXT_BUDGET,
-             per_item: int = PARAGRAPH_TEXT_LIMIT) -> tuple[list[str], int]:
+             per_item: int = PARAGRAPH_TEXT_LIMIT, lang: str = DEFAULT_LANG) -> tuple[list[str], int]:
     """The leading items of a list within both budgets, cleaned and clipped; and how many are left.
 
     Each item is clipped to ``per_item`` characters. Items are taken while
@@ -203,7 +206,7 @@ def budgeted(items: Sequence[object], max_items: int, max_chars: int = LIST_TEXT
     for item in items:
         if len(shown) >= max_items:
             break
-        text = cell_text(item, per_item)
+        text = cell_text(item, per_item, lang)
         if shown and used + len(text) > max_chars:
             break
         shown.append(text)
@@ -271,21 +274,52 @@ _U_TABLE_STYLE = TableStyle(
 )
 
 
-def _num(x: Optional[float], decimals: int = 4) -> str:
-    """Display formatting; sentinels readable; missing -> NA. Display-only."""
+def _comma(lang: str) -> bool:
+    """Whether ``lang`` writes the decimal comma (and the thousands point)."""
+    return check_lang(lang) != DEFAULT_LANG
+
+
+def _marks(text: str, lang: str) -> str:
+    """Number text in English marks (``1,234.5``) in ``lang``'s marks (``1.234,5``)."""
+    return text.translate({ord(","): ".", ord("."): ","}) if _comma(lang) else text
+
+
+def _num(x: Optional[float], decimals: int = 4, lang: str = DEFAULT_LANG) -> str:
+    """Display formatting; sentinels readable; missing -> NA. Display-only.
+
+    English: ``1,234.5678``; Turkish: ``1.234,5678``; missing is the
+    catalogue's "n/a" (``—`` in Turkish).
+    """
     if x is None:
-        return NA
+        return t("term.na", lang)
     try:
         fx = float(x)
     except (TypeError, ValueError):
-        return NA
+        return t("term.na", lang)
     if fx != fx:
         return "NaN"
     if fx == float("inf"):
         return "+inf"
     if fx == float("-inf"):
         return "-inf"
-    return f"{fx:,.{decimals}f}"
+    return _marks(f"{fx:,.{decimals}f}", lang)
+
+
+def _count(n: int, lang: str = DEFAULT_LANG) -> str:
+    """A count with the thousands separator of ``lang`` (``1,234`` / ``1.234``)."""
+    return _marks(f"{n:,}", lang)
+
+
+def _enum_text(prefix: str, value: object, lang: str) -> str:
+    """The catalogue text of an enum value (``<prefix>.<value>``); the value itself when none."""
+    raw = str(getattr(value, "value", value))
+    key = f"{prefix}.{raw}"
+    return t(key, lang) if has_key(key) else raw
+
+
+def _source(text: object, lang: str) -> str:
+    """A free text of a calculation layer in ``lang`` (unchanged in English or when unknown)."""
+    return localize_source_text(str(text), lang)[0]
 
 
 def _p(text: str, style: ParagraphStyle = _U_BODY) -> Paragraph:
@@ -293,16 +327,18 @@ def _p(text: str, style: ParagraphStyle = _U_BODY) -> Paragraph:
     return Paragraph(text, style)
 
 
-def _kv_table(rows: list[tuple[str, object]], col_widths=(55 * mm, 105 * mm)) -> Table:
+def _kv_table(rows: list[tuple[str, object]], col_widths=(55 * mm, 105 * mm),
+              lang: str = DEFAULT_LANG) -> Table:
     """Field/value table. Both columns wrap; labels and values are treated as untrusted
     (a label can carry the measurement unit)."""
-    data = [["Field", "Value"]] + [
-        [_p(para_text(k, CELL_TEXT_LIMIT), _U_CELL), _p(para_text(v, CELL_TEXT_LIMIT), _U_CELL)]
+    data = [[t("pdf.kv.field", lang), t("pdf.kv.value", lang)]] + [
+        [_p(para_text(k, CELL_TEXT_LIMIT, lang=lang), _U_CELL),
+         _p(para_text(v, CELL_TEXT_LIMIT, lang=lang), _U_CELL)]
         for k, v in rows
     ]
-    t = Table(data, colWidths=list(col_widths), repeatRows=1)
-    t.setStyle(_U_TABLE_STYLE)
-    return t
+    table = Table(data, colWidths=list(col_widths), repeatRows=1)
+    table.setStyle(_U_TABLE_STYLE)
+    return table
 
 
 def _chart_image(fig, max_width_mm: float = 170.0) -> Image:
@@ -323,118 +359,112 @@ def _chart_image(fig, max_width_mm: float = 170.0) -> Image:
 # ---------------------------------------------------------------------------
 # Section builders (each consumes bundle fields verbatim)
 # ---------------------------------------------------------------------------
-def _cover(story: list, bundle: AnalysisBundle) -> None:
+def _cover(story: list, bundle: AnalysisBundle, lang: str = DEFAULT_LANG) -> None:
     meta = bundle.meta
     cap = bundle.capability
     interp = bundle.interpretation
 
     story.append(Spacer(1, 8 * mm))
-    story.append(_p("SPC / Process Capability Analysis Report", _U_TITLE))
+    story.append(_p(t("pdf.cover.title", lang), _U_TITLE))
     subtitle_bits = [b for b in (meta.characteristic, meta.part_id) if b]
     if subtitle_bits:
-        story.append(_p(" — ".join(para_text(b, HEADING_TEXT_LIMIT) for b in subtitle_bits),
+        story.append(_p(" — ".join(para_text(b, HEADING_TEXT_LIMIT, lang=lang) for b in subtitle_bits),
                         _U_SUB))
     story.append(Spacer(1, 4 * mm))
     story.append(HRFlowable(width="100%", color=_BRAND, thickness=1.2))
     story.append(Spacer(1, 4 * mm))
 
-    stable_txt = (
-        "NOT ASSESSED" if cap.stability is None
-        else ("STABLE" if cap.stability.is_stable else "UNSTABLE")
+    stable_txt = t(
+        "pdf.cover.stab.not_assessed" if cap.stability is None
+        else ("pdf.cover.stab.stable" if cap.stability.is_stable else "pdf.cover.stab.unstable"),
+        lang,
     )
     cpk = cap.capability.cpk if cap.capability else None
     rows: list[tuple[str, object]] = [
-        ("Report generated", datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")),
-        ("Sample size (N)", cap.n_observations),
-        ("Process stability", stable_txt),
-        ("Cpk (within)", _num(cpk, 3)),
-        ("Ppk (overall)", _num(cap.performance.cpk, 3)),
+        (t("pdf.cover.generated", lang), datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")),
+        (t("pdf.cover.sample_size", lang), cap.n_observations),
+        (t("pdf.cover.stability", lang), stable_txt),
+        (t("pdf.cover.cpk", lang), _num(cpk, 3, lang)),
+        (t("pdf.cover.ppk", lang), _num(cap.performance.cpk, 3, lang)),
     ]
-    rows = meta.as_rows() + rows
-    story.append(_kv_table(rows))
+    rows = meta.as_rows(lang) + rows
+    story.append(_kv_table(rows, lang=lang))
     story.append(Spacer(1, 5 * mm))
 
-    story.append(_p("<b>Executive summary</b>", _U_H2))
+    story.append(_p(f"<b>{t('pdf.cover.executive_summary', lang)}</b>", _U_H2))
     # Headline comes verbatim from the deterministic M5 engine.
-    story.append(_p(para_text(interp.headline), _U_BODY))
+    story.append(_p(para_text(interp.headline, lang=lang), _U_BODY))
     if cap.stability is not None and not cap.stability.is_stable:
         story.append(Spacer(1, 2 * mm))
-        story.append(_p(
-            f"<font color='{LIMIT_RED_HEX}'><b>Stability caution:</b> the process is out "
-            "of statistical control. Capability and performance indices in this "
-            "report are reported unchanged but must not be interpreted as "
-            "reliable evidence of future process performance until the special "
-            "causes are removed.</font>", _U_BODY))
+        story.append(_p(t("pdf.cover.stability_caution", lang, red=LIMIT_RED_HEX), _U_BODY))
     story.append(Spacer(1, 2 * mm))
-    story.append(_p(
-        f"Overall interpretation severity: "
-        f"<b>{para_text(interp.max_severity.value.upper())}</b>. Full statistical "
-        "conclusions and engineering recommendations appear in sections 5-6.",
-        _U_SMALL))
+    story.append(_p(t(
+        "pdf.cover.severity", lang,
+        severity=para_text(_enum_text("severity_upper", interp.max_severity, lang), lang=lang),
+    ), _U_SMALL))
 
 
-def _methodology(story: list, bundle: AnalysisBundle, max_notes: Optional[int] = None) -> None:
-    story.append(_p("1. Data &amp; Methodology", _U_H1))
+def _methodology(story: list, bundle: AnalysisBundle, max_notes: Optional[int] = None,
+                 lang: str = DEFAULT_LANG) -> None:
+    story.append(_p(t("pdf.meth.h", lang), _U_H1))
     cap = bundle.capability
     spec = cap.spec
 
     rows: list[tuple[str, object]] = []
     if bundle.methodology is not None:
-        rows.extend(bundle.methodology.as_rows())
+        rows.extend(bundle.methodology.as_rows(lang))
     else:
-        rows.append(("Observations analysed", cap.n_observations))
+        rows.append((t("pdf.meth.observations", lang), cap.n_observations))
         if cap.n_subgroups is not None:
-            rows.append(("Number of subgroups", cap.n_subgroups))
+            rows.append((t("pdf.meth.n_subgroups", lang), cap.n_subgroups))
 
     rows.extend([
-        ("USL", _num(spec.usl)),
-        ("LSL", _num(spec.lsl)),
-        ("Nominal / target", _num(spec.nominal)),
-        ("Measurement unit", spec.unit or NA),
-        ("Specification type", "two-sided" if spec.is_two_sided else "one-sided"),
+        ("USL", _num(spec.usl, lang=lang)),
+        ("LSL", _num(spec.lsl, lang=lang)),
+        (t("pdf.meth.nominal", lang), _num(spec.nominal, lang=lang)),
+        (t("pdf.meth.unit", lang), spec.unit or t("term.na", lang)),
+        (t("pdf.meth.spec_type", lang),
+         t("pdf.meth.two_sided" if spec.is_two_sided else "pdf.meth.one_sided", lang)),
     ])
-    story.append(_kv_table(rows))
+    story.append(_kv_table(rows, lang=lang))
 
     if bundle.methodology is not None and bundle.methodology.exclusion_notes:
         story.append(Spacer(1, 3 * mm))
-        story.append(_p("<b>Excluded observations</b>", _U_H2))
+        story.append(_p(f"<b>{t('pdf.meth.excluded_h', lang)}</b>", _U_H2))
         notes = bundle.methodology.exclusion_notes
         if max_notes is None:
             for note in notes:
-                story.append(_p(f"• {para_text(note)}", _U_SMALL))
+                story.append(_p(f"• {para_text(note, lang=lang)}", _U_SMALL))
         else:
-            shown, hidden = budgeted(notes, max_notes)
+            shown, hidden = budgeted(notes, max_notes, lang=lang)
             for note in shown:
                 story.append(_p(f"• {_xml_escape(note)}", _U_SMALL))
             if hidden:
-                story.append(_p(
-                    f"… and {hidden:,} more excluded observation notes not listed "
-                    "(all are counted in the table above).", _U_SMALL))
+                story.append(_p(t("pdf.meth.excluded_more", lang, hidden=_count(hidden, lang)),
+                                _U_SMALL))
 
 
-def _descriptive(story: list, bundle: AnalysisBundle) -> None:
-    story.append(_p("2. Descriptive Statistics", _U_H1))
+def _descriptive(story: list, bundle: AnalysisBundle, lang: str = DEFAULT_LANG) -> None:
+    story.append(_p(t("pdf.desc.h", lang), _U_H1))
     d = bundle.descriptive
     if d is None:
-        story.append(_p("Descriptive statistics were not provided.", _U_BODY))
+        story.append(_p(t("pdf.desc.none", lang), _U_BODY))
         return
     unit = bundle.meta.unit or ""
     u = f" {unit}" if unit else ""
     rows = [
         ("N", d.n),
-        (f"Mean{u}", _num(d.mean)),
-        (f"Median{u}", _num(d.median)),
-        (f"Standard deviation (s){u}", _num(d.std_dev)),
-        ("Variance", _num(d.variance)),
-        (f"Minimum{u}", _num(d.minimum)),
-        (f"Maximum{u}", _num(d.maximum)),
-        (f"Range{u}", _num(d.value_range)),
+        (f"{t('pdf.desc.mean', lang)}{u}", _num(d.mean, lang=lang)),
+        (f"{t('pdf.desc.median', lang)}{u}", _num(d.median, lang=lang)),
+        (f"{t('pdf.desc.std', lang)}{u}", _num(d.std_dev, lang=lang)),
+        (t("pdf.desc.variance", lang), _num(d.variance, lang=lang)),
+        (f"{t('pdf.desc.min', lang)}{u}", _num(d.minimum, lang=lang)),
+        (f"{t('pdf.desc.max', lang)}{u}", _num(d.maximum, lang=lang)),
+        (f"{t('pdf.desc.range', lang)}{u}", _num(d.value_range, lang=lang)),
     ]
-    story.append(_kv_table(rows))
+    story.append(_kv_table(rows, lang=lang))
     story.append(Spacer(1, 2 * mm))
-    story.append(_p(
-        "Sample statistics with Bessel's correction (ddof = 1). Values are "
-        "rounded for display; all calculations retain full precision.", _U_SMALL))
+    story.append(_p(t("pdf.desc.note", lang), _U_SMALL))
 
 
 #: Width of the violations table's "Affected obs." column, and the table's cell padding.
@@ -444,7 +474,7 @@ _FRAME_WIDTH = A4[0] - 36 * mm
 _CELL_PADDING = 10.0
 
 
-def _index_cell(indices: Sequence[int], width: float) -> Paragraph:
+def _index_cell(indices: Sequence[int], width: float, lang: str = DEFAULT_LANG) -> Paragraph:
     """The "Affected obs." cell: every index while the cell fits, else cut between indices.
 
     When the whole list wraps within :data:`MAX_CELL_HEIGHT` at ``width`` the
@@ -468,7 +498,8 @@ def _index_cell(indices: Sequence[int], width: float) -> Paragraph:
             return Paragraph(full, style)
 
     def cut(k: int) -> str:
-        return ", ".join(str(i) for i in indices[:k]) + f" … (+{n - k:,} more)"
+        return (", ".join(str(i) for i in indices[:k])
+                + t("pdf.viol.more", lang, n=_count(n - k, lang)))
 
     lo, hi = 1, bound
     while lo < hi:  # most leading indices that still fit with the mark
@@ -480,42 +511,93 @@ def _index_cell(indices: Sequence[int], width: float) -> Paragraph:
     return Paragraph(cut(lo), style)
 
 
+class _TickMarks(ScalarFormatter):
+    """matplotlib's default tick formatter, with the number marks of ``lang``.
+
+    The ticks, their decimals and the offset (``+1e4``) are chosen by
+    :class:`ScalarFormatter` exactly as in English; only the decimal point of
+    the labels and of the offset text becomes a comma.
+    """
+
+    def __init__(self, lang: str) -> None:
+        super().__init__()
+        self._lang = lang
+
+    def __call__(self, x, pos=None) -> str:
+        return _marks(super().__call__(x, pos), self._lang)
+
+    def get_offset(self) -> str:
+        return _marks(super().get_offset(), self._lang)
+
+
+def _chart_for_lang(model: ChartModel, lang: str) -> tuple[ChartModel, Optional[dict]]:
+    """The chart model with its title and axis labels in ``lang``, and the legend labels.
+
+    English: the model as it is and no labels (the renderer's own English
+    texts). Otherwise the title and axis labels come from the catalogue by
+    chart type (the unit is kept) and the legend carries the limits with the
+    language's decimal mark. Numbers are not touched.
+    """
+    if check_lang(lang) == DEFAULT_LANG:
+        return model, None
+    kind = model.chart_type.value
+    x_key = "chart.x.subgroup" if kind in ("xbar_r", "xbar_s", "r", "s") else "chart.x.observation"
+    y_label = t(f"chart.y.{kind}", lang)
+    if model.unit:
+        y_label = f"{y_label} ({model.unit})"
+    localized = dataclasses.replace(
+        model, title=t(f"chart.title.{kind}", lang), x_label=t(x_key, lang), y_label=y_label)
+    labels = {
+        "cl": f"CL = {fmt_spec(model.center_line, '.4g', lang)}",
+        "ucl": f"UCL = {fmt_spec(model.ucl, '.4g', lang)}",
+        "lcl": f"LCL = {fmt_spec(model.lcl, '.4g', lang)}",
+        "in_control": t("chart.legend.in_control", lang),
+        "beyond": t("chart.legend.beyond", lang),
+        "rule": t("chart.legend.rule", lang),
+    }
+    return localized, labels
+
+
 def _spc(story: list, bundle: AnalysisBundle,
-         chart_models: Optional[ChartPairModel]) -> None:
-    story.append(_p("3. SPC Analysis", _U_H1))
+         chart_models: Optional[ChartPairModel], lang: str = DEFAULT_LANG) -> None:
+    story.append(_p(t("pdf.spc.h", lang), _U_H1))
     cap = bundle.capability
 
     if cap.stability is None:
-        story.append(_p(
-            "Process stability was not assessed for this analysis.", _U_BODY))
+        story.append(_p(t("pdf.spc.not_assessed", lang), _U_BODY))
     elif cap.stability.is_stable:
-        story.append(_p(
-            f"<font color='{OK_GREEN_HEX}'><b>Process is statistically STABLE</b> — no "
-            "control-rule violations detected.</font>", _U_BODY))
+        story.append(_p(t("pdf.spc.stable", lang, green=OK_GREEN_HEX), _U_BODY))
     else:
-        story.append(_p(
-            f"<font color='{LIMIT_RED_HEX}'><b>Process is statistically UNSTABLE</b> — "
-            f"{cap.stability.n_violations} violation(s); rules triggered: "
-            f"{para_text(', '.join(cap.stability.triggered_rule_ids))}.</font>", _U_BODY))
+        story.append(_p(t(
+            "pdf.spc.unstable", lang, red=LIMIT_RED_HEX, n=cap.stability.n_violations,
+            rules=para_text(', '.join(cap.stability.triggered_rule_ids), lang=lang),
+        ), _U_BODY))
 
     if chart_models is not None:
-        for model in (chart_models.location, chart_models.dispersion):
+        for source_model in (chart_models.location, chart_models.dispersion):
+            model, labels = _chart_for_lang(source_model, lang)
             story.append(Spacer(1, 3 * mm))
-            story.append(_p(f"<b>{para_text(model.title, HEADING_TEXT_LIMIT)}</b>", _U_H2))
+            story.append(_p(f"<b>{para_text(model.title, HEADING_TEXT_LIMIT, lang=lang)}</b>", _U_H2))
             rows = [
-                ("Center line (CL)", _num(model.center_line)),
-                ("Upper control limit (UCL)", _num(model.ucl)),
-                ("Lower control limit (LCL)", _num(model.lcl)),
-                ("Points plotted", len(model.points)),
-                ("Points beyond limits",
+                (t("pdf.spc.cl", lang), _num(model.center_line, lang=lang)),
+                (t("pdf.spc.ucl", lang), _num(model.ucl, lang=lang)),
+                (t("pdf.spc.lcl", lang), _num(model.lcl, lang=lang)),
+                (t("pdf.spc.points", lang), len(model.points)),
+                (t("pdf.spc.beyond", lang),
                  sum(1 for pt in model.points if pt.beyond_limits)),
             ]
-            story.append(_kv_table(rows))
+            story.append(_kv_table(rows, lang=lang))
             story.append(Spacer(1, 2 * mm))
             # The axis label carries the unit: give matplotlib a safe copy.
-            fig = chart_render.render_chart(dataclasses.replace(
+            safe = dataclasses.replace(
                 model, title=_chart_label(model.title), x_label=_chart_label(model.x_label),
-                y_label=_chart_label(model.y_label)))
+                y_label=_chart_label(model.y_label))
+            if labels is None:
+                fig = chart_render.render_chart(safe)
+            else:
+                fig = chart_render.render_chart(safe, labels=labels)
+                for ax in fig.axes:   # tick numbers with the decimal comma
+                    ax.yaxis.set_major_formatter(_TickMarks(lang))
             try:
                 story.append(_chart_image(fig))
             finally:
@@ -523,98 +605,93 @@ def _spc(story: list, bundle: AnalysisBundle,
                 plt.close(fig)
 
     story.append(Spacer(1, 3 * mm))
-    story.append(_p("<b>Rule violations</b>", _U_H2))
+    story.append(_p(f"<b>{t('pdf.spc.violations_h', lang)}</b>", _U_H2))
     if not bundle.violations:
-        story.append(_p("No SPC rule violations detected.", _U_BODY))
+        story.append(_p(t("pdf.spc.no_violations", lang), _U_BODY))
     else:
-        header = ["Rule ID", "Rule name", "Rule set", "Direction",
-                  "Affected obs.", "Explanation"]
+        header = [t(f"pdf.viol.{k}", lang) for k in
+                  ("rule_id", "rule_name", "rule_set", "direction", "affected", "explanation")]
         data: list[list] = [header]
+        english = lang == DEFAULT_LANG
         for v in bundle.violations:
+            # English shows the rule layer's own texts; another language the
+            # rule's name and fixed definition by rule ID (the affected
+            # observations are in their own column).
+            known = has_key(f"rule.{v.rule_id}.name")
+            name = v.rule_name if english or not known else t(f"rule.{v.rule_id}.name", lang)
+            text = v.explanation if english or not known else t(f"rule.{v.rule_id}.text", lang)
             data.append([
-                cell_text(v.rule_id),
-                _p(para_text(v.rule_name, CELL_TEXT_LIMIT), _U_CELL),
-                cell_text(v.rule_set.value),
-                cell_text(v.direction.value),
-                _index_cell(v.indices, _INDEX_COLUMN_WIDTH - _CELL_PADDING),
-                _p(para_text(v.explanation, CELL_TEXT_LIMIT), _U_CELL),
+                cell_text(v.rule_id, lang=lang),
+                _p(para_text(name, CELL_TEXT_LIMIT, lang=lang), _U_CELL),
+                cell_text(_enum_text("rule_set", v.rule_set, lang), lang=lang),
+                cell_text(_enum_text("direction", v.direction, lang), lang=lang),
+                _index_cell(v.indices, _INDEX_COLUMN_WIDTH - _CELL_PADDING, lang),
+                _p(para_text(text, CELL_TEXT_LIMIT, lang=lang), _U_CELL),
             ])
-        t = Table(data,
-                  colWidths=[15 * mm, 26 * mm, 27 * mm, 19 * mm, _INDEX_COLUMN_WIDTH, 45 * mm],
-                  repeatRows=1)
-        t.setStyle(_U_TABLE_STYLE)
-        story.append(t)
+        t_ = Table(data,
+                   colWidths=[15 * mm, 26 * mm, 27 * mm, 19 * mm, _INDEX_COLUMN_WIDTH, 45 * mm],
+                   repeatRows=1)
+        t_.setStyle(_U_TABLE_STYLE)
+        story.append(t_)
 
 
-def _capability(story: list, bundle: AnalysisBundle) -> None:
-    story.append(_p("4. Capability &amp; Performance", _U_H1))
+def _capability(story: list, bundle: AnalysisBundle, lang: str = DEFAULT_LANG) -> None:
+    story.append(_p(t("pdf.cap.h", lang), _U_H1))
     cap = bundle.capability
 
     if cap.stability is not None and not cap.stability.is_stable:
-        story.append(_p(
-            f"<font color='{LIMIT_RED_HEX}'><b>Important:</b> the process is unstable; "
-            "the indices below do not constitute trustworthy evidence of future "
-            "performance (see section 3).</font>", _U_BODY))
+        story.append(_p(t("pdf.cap.important", lang, red=LIMIT_RED_HEX), _U_BODY))
         story.append(Spacer(1, 2 * mm))
 
-    story.append(_p("<b>Within-subgroup capability (short-term)</b>", _U_H2))
-    story.append(_p(
-        "Estimated from within-subgroup variation only — the process's inherent "
-        "capability if it held still. Question answered: <i>can the stable "
-        "process meet the specification?</i>", _U_SMALL))
+    story.append(_p(f"<b>{t('pdf.cap.within_h', lang)}</b>", _U_H2))
+    story.append(_p(t("pdf.cap.within_note", lang), _U_SMALL))
     if cap.capability is None:
-        story.append(_p(
-            "No within-subgroup sigma was available for this data regime; "
-            "Cp/Cpk are not reported.", _U_BODY))
+        story.append(_p(t("pdf.cap.no_within", lang), _U_BODY))
     else:
         c = cap.capability
         rows = [
-            ("sigma (within)", _num(cap.sigma_within, 6)),
-            ("Cp", _num(c.cp, 3)),
-            ("Cpk", _num(c.cpk, 3)),
-            ("Cpu", _num(c.cpu, 3)),
-            ("Cpl", _num(c.cpl, 3)),
+            (t("pdf.cap.sigma_within", lang), _num(cap.sigma_within, 6, lang)),
+            ("Cp", _num(c.cp, 3, lang)),
+            ("Cpk", _num(c.cpk, 3, lang)),
+            ("Cpu", _num(c.cpu, 3, lang)),
+            ("Cpl", _num(c.cpl, 3, lang)),
         ]
         if cap.sigma_level_within is not None:
             rows += [
-                ("Sigma level / Z-bench (within)", _num(cap.sigma_level_within.z_bench, 3)),
-                ("DPMO (within)", _num(cap.sigma_level_within.dpmo, 1)),
+                (t("pdf.cap.zbench_within", lang), _num(cap.sigma_level_within.z_bench, 3, lang)),
+                (t("pdf.cap.dpmo_within", lang), _num(cap.sigma_level_within.dpmo, 1, lang)),
             ]
-        story.append(_kv_table(rows))
+        story.append(_kv_table(rows, lang=lang))
 
     story.append(Spacer(1, 3 * mm))
-    story.append(_p("<b>Overall process performance (long-term)</b>", _U_H2))
-    story.append(_p(
-        "Estimated from the total variation of all observations, including "
-        "drift and shifts between subgroups. Question answered: <i>how did the "
-        "process actually perform over the whole study?</i>", _U_SMALL))
+    story.append(_p(f"<b>{t('pdf.cap.overall_h', lang)}</b>", _U_H2))
+    story.append(_p(t("pdf.cap.overall_note", lang), _U_SMALL))
     p = cap.performance
     rows = [
-        ("sigma (overall)", _num(cap.sigma_overall, 6)),
-        ("Pp", _num(p.cp, 3)),
-        ("Ppk", _num(p.cpk, 3)),
-        ("Ppu", _num(p.cpu, 3)),
-        ("Ppl", _num(p.cpl, 3)),
-        ("Sigma level / Z-bench (overall)", _num(cap.sigma_level_overall.z_bench, 3)),
-        ("DPMO (overall)", _num(cap.sigma_level_overall.dpmo, 1)),
+        (t("pdf.cap.sigma_overall", lang), _num(cap.sigma_overall, 6, lang)),
+        ("Pp", _num(p.cp, 3, lang)),
+        ("Ppk", _num(p.cpk, 3, lang)),
+        ("Ppu", _num(p.cpu, 3, lang)),
+        ("Ppl", _num(p.cpl, 3, lang)),
+        (t("pdf.cap.zbench_overall", lang), _num(cap.sigma_level_overall.z_bench, 3, lang)),
+        (t("pdf.cap.dpmo_overall", lang), _num(cap.sigma_level_overall.dpmo, 1, lang)),
     ]
-    story.append(_kv_table(rows))
+    story.append(_kv_table(rows, lang=lang))
 
     if cap.cpk_ci is not None:
         ci = cap.cpk_ci
         story.append(Spacer(1, 3 * mm))
-        story.append(_p("<b>Cpk confidence interval</b>", _U_H2))
-        story.append(_p(
-            f"Approximate {ci.confidence * 100:.0f}% interval: "
-            f"[{_num(ci.lower, 3)}, {_num(ci.upper, 3)}] "
-            "(Bissell 1990 / Montgomery large-sample normal approximation — "
-            "<b>not an exact interval</b>).", _U_BODY))
+        story.append(_p(f"<b>{t('pdf.cap.ci_h', lang)}</b>", _U_H2))
+        story.append(_p(t(
+            "pdf.cap.ci", lang, conf=fmt_pct(ci.confidence, 0, lang),
+            lower=_num(ci.lower, 3, lang), upper=_num(ci.upper, 3, lang),
+        ), _U_BODY))
         for cav in ci.caveats:
-            story.append(_p(f"• {para_text(cav)}", _U_SMALL))
+            story.append(_p(f"• {para_text(_source(cav, lang), lang=lang)}", _U_SMALL))
 
     if cap.warnings:
         story.append(Spacer(1, 3 * mm))
-        story.append(_p("<b>Reliability warnings</b>", _U_H2))
+        story.append(_p(f"<b>{t('pdf.cap.warnings_h', lang)}</b>", _U_H2))
         sev_hex = {
             "critical": LIMIT_RED_HEX,
             "warning": "#B45F04",
@@ -625,132 +702,129 @@ def _capability(story: list, bundle: AnalysisBundle) -> None:
             hex_color = sev_hex.get(w.severity.value, "#000000")
             story.append(_p(
                 f"<font color='{hex_color}'>"
-                f"[{para_text(w.severity.value.upper())}] <b>{para_text(w.code)}</b></font>"
-                f" — {para_text(w.message)}",
+                f"[{para_text(_enum_text('severity_upper', w.severity, lang), lang=lang)}] "
+                f"<b>{para_text(w.code, lang=lang)}</b></font>"
+                f" — {para_text(_source(w.message, lang), lang=lang)}",
                 _U_SMALL))
 
     if cap.normality is not None:
         story.append(Spacer(1, 2 * mm))
-        verdict = {True: "not rejected", False: "REJECTED",
-                   None: "not testable"}[cap.normality.normal]
+        verdict = t({True: "pdf.norm.not_rejected", False: "pdf.norm.rejected",
+                     None: "pdf.norm.untestable"}[cap.normality.normal], lang)
         story.append(_p(
-            f"<b>Normality:</b> {verdict}"
-            + (f" (Shapiro-Wilk p = {_num(cap.normality.shapiro_p, 4)})"
+            f"<b>{t('pdf.norm.label', lang)}</b> {verdict}"
+            + (f" (Shapiro-Wilk p = {_num(cap.normality.shapiro_p, 4, lang)})"
                if cap.normality.shapiro_p is not None else "")
-            + (f". {para_text(cap.normality.note)}" if cap.normality.note else ""),
+            + (f". {para_text(_source(cap.normality.note, lang), lang=lang)}"
+               if cap.normality.note else ""),
             _U_SMALL))
 
 
-def _conclusions(story: list, bundle: AnalysisBundle) -> None:
-    story.append(_p("5. Statistical Conclusions", _U_H1))
-    story.append(_p(
-        "Factual statements produced by the deterministic rule-based "
-        "interpretation engine. These describe what the numbers say; they "
-        "contain no advice.", _U_SMALL))
+def _conclusions(story: list, bundle: AnalysisBundle, lang: str = DEFAULT_LANG) -> None:
+    story.append(_p(t("pdf.concl.h", lang), _U_H1))
+    story.append(_p(t("pdf.concl.note", lang), _U_SMALL))
     story.append(Spacer(1, 2 * mm))
-    header = ["Code", "Topic", "Severity", "Conclusion"]
+    header = [t(f"pdf.concl.{k}", lang) for k in ("code", "topic", "severity", "text")]
     data: list[list] = [header]
     for c in bundle.interpretation.conclusions:
         data.append([
-            _p(para_text(c.code, CELL_TEXT_LIMIT), _U_CELL),
-            cell_text(c.topic.value),
-            cell_text(c.severity.value),
-            _p(para_text(c.text, CELL_TEXT_LIMIT), _U_CELL),
+            _p(para_text(c.code, CELL_TEXT_LIMIT, lang=lang), _U_CELL),
+            cell_text(_enum_text("topic", c.topic, lang), lang=lang),
+            cell_text(_enum_text("severity", c.severity, lang), lang=lang),
+            _p(para_text(c.text, CELL_TEXT_LIMIT, lang=lang), _U_CELL),
         ])
-    t = Table(data, colWidths=[30 * mm, 26 * mm, 16 * mm, 98 * mm], repeatRows=1)
-    t.setStyle(_U_TABLE_STYLE)
-    story.append(t)
+    t_ = Table(data, colWidths=[30 * mm, 26 * mm, 16 * mm, 98 * mm], repeatRows=1)
+    t_.setStyle(_U_TABLE_STYLE)
+    story.append(t_)
 
 
-def _recommendations(story: list, bundle: AnalysisBundle) -> None:
-    story.append(_p("6. Engineering Recommendations", _U_H1))
-    story.append(_p(
-        "Suggested actions tied to the identified conditions. These are "
-        "engineering judgments, <b>not statistical facts</b>; each cites the "
-        "conclusion that triggered it.", _U_SMALL))
+def _recommendations(story: list, bundle: AnalysisBundle, lang: str = DEFAULT_LANG) -> None:
+    story.append(_p(t("pdf.rec.h", lang), _U_H1))
+    story.append(_p(t("pdf.rec.note", lang), _U_SMALL))
     story.append(Spacer(1, 2 * mm))
     if not bundle.interpretation.recommendations:
-        story.append(_p("No specific actions are indicated.", _U_BODY))
+        story.append(_p(t("pdf.rec.none", lang), _U_BODY))
         return
-    header = ["Code", "Trigger", "Severity", "Recommended action"]
+    header = [t(f"pdf.rec.{k}", lang) for k in ("code", "trigger", "severity", "text")]
     data: list[list] = [header]
     for r in bundle.interpretation.recommendations:
         data.append([
-            _p(para_text(r.code, CELL_TEXT_LIMIT), _U_CELL),
-            _p(para_text(r.trigger_code, CELL_TEXT_LIMIT), _U_CELL),
-            cell_text(r.severity.value),
-            _p(para_text(r.text, CELL_TEXT_LIMIT), _U_CELL),
+            _p(para_text(r.code, CELL_TEXT_LIMIT, lang=lang), _U_CELL),
+            _p(para_text(r.trigger_code, CELL_TEXT_LIMIT, lang=lang), _U_CELL),
+            cell_text(_enum_text("severity", r.severity, lang), lang=lang),
+            _p(para_text(r.text, CELL_TEXT_LIMIT, lang=lang), _U_CELL),
         ])
-    t = Table(data, colWidths=[34 * mm, 28 * mm, 16 * mm, 92 * mm], repeatRows=1)
-    t.setStyle(_U_TABLE_STYLE)
-    story.append(t)
+    t_ = Table(data, colWidths=[34 * mm, 28 * mm, 16 * mm, 92 * mm], repeatRows=1)
+    t_.setStyle(_U_TABLE_STYLE)
+    story.append(t_)
 
 
-def _appendix(story: list, bundle: Optional[AnalysisBundle] = None) -> None:
+#: The works cited in the technical appendix, in their own language (only the
+#: lead-in ``pdf.app.references`` is translated).
+_REFERENCES = (
+    "Montgomery, <i>Introduction to Statistical Quality "
+    "Control</i>, 7th ed. (Wiley, 2013); AIAG <i>SPC Reference Manual</i>, "
+    "2nd ed. (2005); NIST/SEMATECH <i>e-Handbook of Statistical Methods</i> "
+    "§6; David &amp; Nagaraja, <i>Order Statistics</i>, 3rd ed. (Wiley, "
+    "2003); Bissell, \"How reliable is your capability index?\", "
+    "<i>Applied Statistics</i> 39(3), 1990."
+)
+#: Equation number of the Cpk interval in Montgomery (not a decimal number).
+_CI_EQUATION = "8.24"
+#: The capability band edges quoted in the appendix (the default thresholds).
+_BAND_EDGES = (1.00, 1.33, 1.67)
+
+
+def _appendix(story: list, bundle: Optional[AnalysisBundle] = None,
+              lang: str = DEFAULT_LANG) -> None:
     """Conventions section; the same for every characteristic (``bundle`` is not read)."""
-    story.append(_p("7. Technical Appendix", _U_H1))
-    story.append(_p(
-        "The complete controlled methodology — every formula, constant, "
-        "assumption, convention flag, and literature reference used by this "
-        "analysis — is maintained in the project document "
-        "<b>docs/FORMULAS.md</b>. That document is the single authoritative "
-        "source; this appendix summarizes the conventions relevant to reading "
-        "this report and deliberately does not duplicate the formula "
-        "derivations.", _U_BODY))
+    story.append(_p(t("pdf.app.h", lang), _U_H1))
+    story.append(_p(t("pdf.app.intro", lang), _U_BODY))
     story.append(Spacer(1, 2 * mm))
+    marginal, capable, excellent = (_num(x, 2, lang) for x in _BAND_EDGES)
     bullets = [
-        "<b>Cp/Cpk vs Pp/Ppk:</b> Cp/Cpk use within-subgroup (short-term) sigma "
-        "(R-bar/d2, S-bar/c4, pooled, or MR-bar/d2 depending on regime); Pp/Ppk "
-        "use the overall (long-term) sample standard deviation of all pooled "
-        "observations. They are never interchanged.",
-        "<b>Stability before capability:</b> SPC control rules are evaluated "
-        "before capability. Capability indices computed on an unstable process "
-        "are reported but explicitly caveated.",
-        "<b>Control limits:</b> Shewhart 3-sigma limits from the published "
-        "control-chart constants (Montgomery Appendix VI / ASTM STP-15D), "
-        "computed by the validated limit calculators.",
-        "<b>Run rules:</b> Western Electric (4 rules) and Nelson (8 rules) are "
-        "implemented as distinct sets with their canonical run lengths "
-        "(e.g. WE4 = 8 points on one side; Nelson N2 = 9).",
-        "<b>Cpk confidence interval:</b> Bissell (1990) / Montgomery eq. 8.24 "
-        "large-sample normal approximation; approximate by construction and "
-        "invalid under non-normality or instability (caveats attached).",
-        "<b>Capability bands</b> (inadequate &lt; 1.00 ≤ marginal &lt; 1.33 ≤ "
-        "capable &lt; 1.67 ≤ excellent) are configurable engineering "
-        "interpretation conventions, not universal statistical laws.",
-        "<b>Zero variation:</b> indices are reported as +inf sentinels with a "
-        "gauge-resolution warning; they are never silently dropped.",
+        t("pdf.app.sigmas", lang),
+        t("pdf.app.stability_first", lang),
+        t("pdf.app.limits", lang),
+        t("pdf.app.run_rules", lang),
+        t("pdf.app.ci", lang, eq=_CI_EQUATION),
+        t("pdf.app.bands", lang, marginal_min=marginal, capable_min=capable,
+          excellent_min=excellent),
+        t("pdf.app.zero_variation", lang),
     ]
     for b in bullets:
         story.append(_p(f"• {b}", _U_SMALL))
         story.append(Spacer(1, 1 * mm))
     story.append(Spacer(1, 3 * mm))
-    story.append(_p(
-        "Primary references: Montgomery, <i>Introduction to Statistical Quality "
-        "Control</i>, 7th ed. (Wiley, 2013); AIAG <i>SPC Reference Manual</i>, "
-        "2nd ed. (2005); NIST/SEMATECH <i>e-Handbook of Statistical Methods</i> "
-        "§6; David &amp; Nagaraja, <i>Order Statistics</i>, 3rd ed. (Wiley, "
-        "2003); Bissell, \"How reliable is your capability index?\", "
-        "<i>Applied Statistics</i> 39(3), 1990.", _U_SMALL))
+    story.append(_p(t("pdf.app.references", lang) + _REFERENCES, _U_SMALL))
 
 
 # ---------------------------------------------------------------------------
 # Entry points
 # ---------------------------------------------------------------------------
-def _calculations(story: list, derivations: Sequence[Derivation]) -> None:
-    """Appendix: every reported index as formula -> numbers -> value."""
-    story.append(_p("8. Calculations", _U_H1))
-    story.append(_p(
-        "Each reported index, with its formula, the inputs filled in and the source. "
-        "Numbers are shown to 6 significant digits; the results are computed at full precision.", _U_BODY))
-    data: list[list[object]] = [["Quantity", "Formula", "With the numbers", "Value", "Source"]]
-    data += [[cell_text(row[0]), _p(para_text(row[1], CELL_TEXT_LIMIT), _U_CELL),
-              _p(para_text(row[2], CELL_TEXT_LIMIT), _U_CELL), cell_text(row[3]),
-              _p(para_text(row[4], CELL_TEXT_LIMIT), _U_CELL)]
+#: Significant digits of the numbers in the calculations table (``ascii_rows``).
+_CALC_DIGITS = 6
+
+
+def _calculations(story: list, derivations: Sequence[Derivation],
+                  lang: str = DEFAULT_LANG) -> None:
+    """Appendix: every reported index as formula -> numbers -> value.
+
+    The rows (formulas, numbers, sources) are the derivation layer's English
+    text in every language; the heading, the introduction and the column
+    names are translated, and the Turkish introduction says so.
+    """
+    story.append(_p(t("pdf.calc.h", lang), _U_H1))
+    story.append(_p(t("pdf.calc.intro", lang, digits=_CALC_DIGITS), _U_BODY))
+    data: list[list[object]] = [[t(f"pdf.calc.{k}", lang) for k in
+                                 ("quantity", "formula", "numbers", "value", "source")]]
+    data += [[cell_text(row[0], lang=lang), _p(para_text(row[1], CELL_TEXT_LIMIT, lang=lang), _U_CELL),
+              _p(para_text(row[2], CELL_TEXT_LIMIT, lang=lang), _U_CELL), cell_text(row[3], lang=lang),
+              _p(para_text(row[4], CELL_TEXT_LIMIT, lang=lang), _U_CELL)]
              for row in ascii_rows(list(derivations))]
-    t = Table(data, colWidths=[w * mm for w in (27, 45, 55, 19, 28)], repeatRows=1)
-    t.setStyle(_U_TABLE_STYLE)
-    story.append(t)
+    t_ = Table(data, colWidths=[w * mm for w in (27, 45, 55, 19, 28)], repeatRows=1)
+    t_.setStyle(_U_TABLE_STYLE)
+    story.append(t_)
 
 
 def characteristic_story(
@@ -760,6 +834,7 @@ def characteristic_story(
     derivations: Sequence[Derivation] = (),
     include_appendix: bool = True,
     max_exclusion_notes: Optional[int] = None,
+    lang: str = DEFAULT_LANG,
 ) -> list:
     """The flowables of one characteristic's sections, without the cover.
 
@@ -771,26 +846,31 @@ def characteristic_story(
     ``max_exclusion_notes`` (study report) lists at most that many excluded
     observation notes, within :data:`LIST_TEXT_BUDGET` characters; ``None``
     (the single report) lists them all. Matplotlib figures are closed as soon as they are embedded.
+
+    ``lang`` is the language of the report's own texts (headings, labels,
+    numbers); the bundle's texts (interpretation, exclusion notes) are in the
+    language they were made in. Raises ``ValueError`` for an unknown language.
     """
+    check_lang(lang)
     register_fonts()
     story: list = []
-    _methodology(story, bundle, max_exclusion_notes)
+    _methodology(story, bundle, max_exclusion_notes, lang)
     story.append(Spacer(1, 4 * mm))
-    _descriptive(story, bundle)
+    _descriptive(story, bundle, lang)
     story.append(PageBreak())
-    _spc(story, bundle, chart_models)
+    _spc(story, bundle, chart_models, lang)
     story.append(PageBreak())
-    _capability(story, bundle)
+    _capability(story, bundle, lang)
     story.append(PageBreak())
-    _conclusions(story, bundle)
+    _conclusions(story, bundle, lang)
     story.append(Spacer(1, 5 * mm))
-    _recommendations(story, bundle)
+    _recommendations(story, bundle, lang)
     if include_appendix:
         story.append(PageBreak())
-        _appendix(story, bundle)
+        _appendix(story, bundle, lang)
     if derivations:
         story.append(PageBreak())
-        _calculations(story, derivations)
+        _calculations(story, derivations, lang)
     return story
 
 
@@ -798,16 +878,24 @@ def build_pdf_bytes(
     bundle: AnalysisBundle,
     chart_models: Optional[ChartPairModel] = None,
     *,
-    title: str = "SPC / Process Capability Analysis Report",
+    title: Optional[str] = None,
     derivations: Sequence[Derivation] = (),
+    lang: str = DEFAULT_LANG,
 ) -> bytes:
     """Build the full PDF report and return it as bytes.
 
     ``chart_models`` is the M4 :class:`ChartPairModel`; when provided, both
     charts are rendered via the existing M4 renderer and embedded. When absent
     the SPC section still reports limits/violations from the bundle.
+    ``title`` (the document title) defaults to the report title in ``lang``.
+    ``lang`` is the language of the report's own texts (see
+    :func:`characteristic_story`); build the bundle in the same language.
+    Raises ``ValueError`` for an unknown language.
     """
+    check_lang(lang)
     register_fonts()
+    if title is None:
+        title = t("pdf.cover.title", lang)
     buf = io.BytesIO()
     doc = SimpleDocTemplate(
         buf,
@@ -816,14 +904,14 @@ def build_pdf_bytes(
         rightMargin=18 * mm,
         topMargin=16 * mm,
         bottomMargin=16 * mm,
-        title=cell_text(title, HEADING_TEXT_LIMIT),
+        title=cell_text(title, HEADING_TEXT_LIMIT, lang=lang),
         author="SPC / Process Capability Analyzer",
         initialFontName=FONT_REGULAR,  # the canvas' start font; otherwise every page lists Helvetica
     )
     story: list = []
-    _cover(story, bundle)
+    _cover(story, bundle, lang)
     story.append(PageBreak())
-    story.extend(characteristic_story(bundle, chart_models, derivations=derivations))
+    story.extend(characteristic_story(bundle, chart_models, derivations=derivations, lang=lang))
 
     doc.build(story)
     return buf.getvalue()
