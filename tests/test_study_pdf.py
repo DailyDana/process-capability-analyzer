@@ -583,6 +583,66 @@ class TestSummaryLayout:
         assert _squash("Status uses the unrounded indices") in _squash(front)
         assert _squash("1.3296 shows as 1.330") in _squash(front)
 
+    def test_rounding_note_stays_with_the_last_row(self, study, monkeypatch):
+        # The note follows the table exactly once, on the page of the table's last
+        # row, wherever the page break falls (it used to drop alone onto the next page).
+        from reportlab.lib.pagesizes import A4
+        from reportlab.lib.units import mm
+        from reportlab.platypus import Spacer
+
+        from app.reporting import study_pdf
+        from app.reporting.fonts import register_fonts
+
+        register_fonts()
+        real = study_pdf.summary_rows(study)[0]
+        fake = [dict(real, rank=k + 1, name=f"Row{k + 1:02d}", note="") for k in range(30)]
+        monkeypatch.setattr(study_pdf, "summary_rows", lambda s: fake)
+        flowables = study_pdf._summary_flowable(study)
+        table = _summary(flowables)
+        _, table_height = table.wrap(study_pdf._FRAME_WIDTH, 10_000)
+        frame_height = A4[1] - 34 * mm
+        for offset in range(int(frame_height - table_height) - 25,
+                            int(frame_height - table_height) + 25):
+            buf = io.BytesIO()
+            SimpleDocTemplate(buf, pagesize=A4, leftMargin=18 * mm, rightMargin=18 * mm,
+                              topMargin=16 * mm, bottomMargin=18 * mm).build(
+                [Spacer(1, offset), *study_pdf._summary_flowable(study)])
+            found = []
+            for number, page in enumerate(PdfReader(io.BytesIO(buf.getvalue())).pages):
+                def visit(text, cm, tm, font, size, number=number):
+                    if text.strip():
+                        found.append((number, text.strip(), tm[5] * cm[3] + cm[5]))
+                page.extract_text(visitor_text=visit)
+            last = [(p, y) for p, t, y in found if t == "Row30"]
+            notes = [(p, y) for p, t, y in found if t.startswith("Indices are rounded")]
+            assert len(last) == 1 and len(notes) == 1, (offset, last, notes)
+            assert notes[0][0] == last[0][0], f"offset {offset}: note on another page"
+            assert notes[0][1] < last[0][1], f"offset {offset}: note not under the table"
+            names = [t for _, t, _ in found if re.fullmatch(r"Row\d\d", t)]
+            assert names == [f"Row{k + 1:02d}" for k in range(30)], offset
+
+    def test_status_colours_have_one_source(self):
+        # Red and green are written once (pdf_report); every markup and table
+        # style takes them from there, so changing one changes them everywhere.
+        from pathlib import Path
+
+        from reportlab.lib import colors
+
+        from app.reporting import pdf_report, study_pdf
+
+        root = Path(pdf_report.__file__).parent
+        for module in ("pdf_report.py", "study_pdf.py"):
+            text = (root / module).read_text(encoding="utf-8")
+            for hex_value in ("B00020", "2C7A2C"):
+                lines = [line for line in text.splitlines() if hex_value in line.upper()]
+                expected = 1 if module == "pdf_report.py" else 0
+                assert len(lines) == expected, (module, hex_value, lines)
+        assert pdf_report._LIMIT_RED == colors.HexColor(pdf_report.LIMIT_RED_HEX)
+        assert pdf_report._OK_GREEN == colors.HexColor(pdf_report.OK_GREEN_HEX)
+        assert {study_pdf._STATUS_COLOURS[s] for s in ("failed", "unstable", "not_capable")} == {
+            pdf_report.LIMIT_RED_HEX}
+        assert study_pdf._STATUS_COLOURS["capable"] == pdf_report.OK_GREEN_HEX
+
     def test_soft_hyphen_only_name_is_unnamed(self):
         s = run_study(_frame({"\u00ad": _normal(1, 10.0, 0.3, 100)}),
                       [CharacteristicSpec("\u00ad", lsl=8.0, usl=12.0)])

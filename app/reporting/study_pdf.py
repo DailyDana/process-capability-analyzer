@@ -29,6 +29,7 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Optional, Sequence
 from xml.sax.saxutils import escape as _xml_escape
 
+from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.units import mm
 from reportlab.pdfbase.pdfmetrics import stringWidth
@@ -38,11 +39,9 @@ from app.explain.derivations import capability_derivations
 from app.reporting.fonts import FONT_BOLD, FONT_REGULAR, register_fonts
 from app.reporting.pdf_report import (
     HEADING_TEXT_LIMIT,
-    LIST_TEXT_BUDGET,
-    PARAGRAPH_TEXT_LIMIT,
     NA,
-    _LIMIT_RED,
-    _OK_GREEN,
+    LIMIT_RED_HEX,
+    OK_GREEN_HEX,
     _U_BODY,
     _U_H1,
     _U_H2,
@@ -115,12 +114,13 @@ MAX_LISTED_ITEMS = 200
 #: Most excluded-observation notes listed per characteristic in the study report.
 STUDY_MAX_EXCLUSION_NOTES = 50
 
-#: Status colour in the summary table (existing report colours only; others plain).
+#: Status colour (hex, from the report's one colour source) in the summary table and
+#: the section headings; other statuses are plain.
 _STATUS_COLOURS = {
-    "failed": _LIMIT_RED,
-    "unstable": _LIMIT_RED,
-    "not_capable": _LIMIT_RED,
-    "capable": _OK_GREEN,
+    "failed": LIMIT_RED_HEX,
+    "unstable": LIMIT_RED_HEX,
+    "not_capable": LIMIT_RED_HEX,
+    "capable": OK_GREEN_HEX,
 }
 
 _PAGE_WIDTH, _PAGE_HEIGHT = A4
@@ -283,6 +283,64 @@ def _whole_number(value: int, width: float, font: str, size: float) -> tuple[str
     return text, size * width / full * 0.999   # smaller font, never an exponent or a cut
 
 
+class _SummaryTable(Table):
+    """The summary table with a note drawn under its last row, on the same page.
+
+    The note is part of the piece of the table that holds the last row: when
+    the table is split, the room for the note is kept on the last page, so the
+    note never moves alone onto the next page. Pieces made by a split are
+    plain tables (``_note`` None) unless they hold the last row.
+    """
+
+    _note = None
+    _gap = 0.0
+
+    def with_note(self, note, gap: float) -> "_SummaryTable":
+        self._note, self._gap = note, gap
+        return self
+
+    def _note_height(self, width: float) -> float:
+        """Gap, the note's own space before (as between two flowables) and its height.
+
+        ``width`` is the frame's available width: the note is laid out as a
+        paragraph of the frame, not of the table (which may be a little wider).
+        """
+        return self._gap + self._note.getSpaceBefore() + self._note.wrap(width, 10_000)[1]
+
+    def getSpaceAfter(self):
+        return super().getSpaceAfter() if self._note is None else self._note.getSpaceAfter()
+
+    def wrap(self, availWidth, availHeight):
+        width, height = super().wrap(availWidth, availHeight)
+        if self._note is None:
+            return width, height
+        self._avail_width = availWidth
+        return width, height + self._note_height(availWidth)
+
+    def split(self, availWidth, availHeight):
+        if self._note is None:
+            return super().split(availWidth, availHeight)
+        parts = super().split(availWidth, availHeight - self._note_height(availWidth))
+        if len(parts) != 2:
+            return []
+        parts[-1].with_note(self._note, self._gap)
+        return parts
+
+    def draw(self):
+        if self._note is None:
+            return super().draw()
+        self.canv.saveState()
+        self.canv.translate(0, self._note_height(self._avail_width))
+        super().draw()
+        self.canv.restoreState()
+        # Where the frame would put the note: the table was shifted by its
+        # alignment when it is wider or narrower than the frame.
+        spare = self._avail_width - self._width
+        shift = {"CENTER": 0.5 * spare, "CENTRE": 0.5 * spare, "RIGHT": spare}.get(
+            str(self.hAlign).upper(), 0.0)
+        self._note.drawOn(self.canv, -shift, 0)
+
+
 def _summary_flowable(study: "StudyOutcome") -> list:
     """The summary table (one plain line per cell, fitted to its column) and the notes under it."""
     header, rows = summary_table(study)
@@ -312,7 +370,7 @@ def _summary_flowable(study: "StudyOutcome") -> list:
             else:
                 cells.append(fit_width(row[c], room, font, size))
         data.append(cells)
-    table = Table(data, colWidths=widths, repeatRows=1)
+    table = _SummaryTable(data, colWidths=widths, repeatRows=1)
     table.setStyle(_U_TABLE_STYLE)
     table.setStyle([
         ("FONTSIZE", (0, 0), (-1, -1), size),
@@ -324,9 +382,9 @@ def _summary_flowable(study: "StudyOutcome") -> list:
     for i, raw_row in enumerate(raw, start=1):
         colour = _STATUS_COLOURS.get(str(raw_row["status"]))
         if colour is not None:
-            table.setStyle([("TEXTCOLOR", (10, i), (10, i), colour),
+            table.setStyle([("TEXTCOLOR", (10, i), (10, i), colors.HexColor(colour)),
                             ("FONTNAME", (10, i), (10, i), FONT_BOLD)])
-    out: list = [table, Spacer(1, 1 * mm), _p(ROUNDING_NOTE, _U_SMALL)]
+    out: list = [table.with_note(_p(ROUNDING_NOTE, _U_SMALL), 1 * mm)]
     # Notes for analysed characteristics (failure reasons are in "Not analysed").
     noted = [(row, raw_row) for row, raw_row in zip(rows, raw)
              if raw_row["note"] and raw_row["status"] != "failed"]
@@ -351,7 +409,7 @@ def _title(meta: StudyMeta) -> str:
 def _bullets(story: list, items: Sequence[str], limit: int, what: str) -> None:
     """One small paragraph per item (cleaned, clipped, escaped).
 
-    At most :data:`MAX_LISTED_ITEMS` items and :data:`LIST_TEXT_BUDGET`
+    At most :data:`MAX_LISTED_ITEMS` items and ``LIST_TEXT_BUDGET``
     characters; the rest is counted ("… and N more").
     """
     shown, hidden = budgeted(items, MAX_LISTED_ITEMS, per_item=limit)
@@ -394,7 +452,7 @@ def _cover(story: list, study: "StudyOutcome", meta: StudyMeta, n_warnings: int)
         story.append(_p(para_text(meta.notes), _U_BODY))
     if not study.ok and study.error:
         story.append(Spacer(1, 3 * mm))
-        story.append(_p(f"<font color='#B00020'>{para_text(study.error)}</font>", _U_BODY))
+        story.append(_p(f"<font color='{LIMIT_RED_HEX}'>{para_text(study.error)}</font>", _U_BODY))
 
 
 def _not_analysed(story: list, study: "StudyOutcome") -> None:
@@ -406,16 +464,11 @@ def _not_analysed(story: list, study: "StudyOutcome") -> None:
     if failed:
         story.append(_p(
             "These characteristics have a specification but could not be analysed:", _U_BODY))
-        used = listed = 0
-        for r in failed:
-            reason = cell_text(r.outcome.error or "No reason was given.", PARAGRAPH_TEXT_LIMIT)
-            if listed >= MAX_LISTED_ITEMS or (listed and used + len(reason) > LIST_TEXT_BUDGET):
-                break
+        reasons, hidden = budgeted([r.outcome.error or "No reason was given." for r in failed],
+                                   MAX_LISTED_ITEMS)
+        for r, reason in zip(failed, reasons):
             name = cell_text(_shown_name(_name(r)), HEADING_TEXT_LIMIT)
             story.append(_p(f"• <b>{_xml_escape(name)}</b> — {_xml_escape(reason)}", _U_SMALL))
-            used += len(reason)
-            listed += 1
-        hidden = len(failed) - listed
         if hidden > 0:
             story.append(_p(f"… and {hidden:,} more characteristics not listed.", _U_SMALL))
     if study.unspecified_columns:
@@ -450,7 +503,7 @@ def _characteristic(
     status = _status(result)
     label = para_text(_status_label(status), HEADING_TEXT_LIMIT)
     colour = _STATUS_COLOURS.get(status)
-    shown = f"<font color='#{colour.hexval()[2:]}'>{label}</font>" if colour else label
+    shown = f"<font color='{colour}'>{label}</font>" if colour else label
     story.append(_p(f"<b>Status:</b> {shown}", _U_BODY))
     outcome = result.outcome
     if outcome.interpretation is not None:

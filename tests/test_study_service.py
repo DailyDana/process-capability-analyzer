@@ -65,9 +65,11 @@ def _padded(raw: list, length: int) -> list:
 
 
 def _is_blank(cell) -> bool:
-    return cell is None or (isinstance(cell, float) and math.isnan(cell)) or (
-        isinstance(cell, str) and not cell.strip()
-    )
+    """An empty cell (padding): None, NaN, pandas' NA/NaT or only blanks; a typed marker
+    such as ``-`` or ``n/a`` is not blank."""
+    return cell is None or cell is pd.NA or cell is pd.NaT or (
+        isinstance(cell, float) and math.isnan(cell)
+    ) or (isinstance(cell, str) and not cell.strip())
 
 
 def _own_rows(raw: list) -> list:
@@ -784,6 +786,27 @@ class TestTrailingBlanks:
         column = _normal(705, 10.0, 0.2, 40) + ["n.m."]
         r = _single(CharacteristicSpec("A", lsl=9.0, usl=11.0, subgroup_size=1), column=column)
         assert r.bundle.methodology.n_input_rows == 41 and r.bundle.methodology.n_excluded == 1
+
+    @pytest.mark.parametrize("marker", ["-", "n/a", "NA", "--", "null", "nan"])
+    def test_trailing_missing_marker_is_part_of_the_column(self, marker) -> None:
+        # Only empty cells are padding; a marker the operator typed is a missing
+        # reading of this column and gets its exclusion note.
+        frame = _frame({"Long": _normal(706, 10.0, 0.2, 200),
+                        "Short": _normal(707, 10.0, 0.2, 40) + [marker]})
+        r = run_study(frame, [CharacteristicSpec("Short", lsl=9.0, usl=11.0,
+                                                 subgroup_size=1)]).results[0]
+        meth = r.bundle.methodology
+        assert (meth.n_input_rows, meth.n_excluded) == (41, 1)
+        assert meth.exclusion_notes == ("Row 40: Blank or missing value.",)
+
+    @pytest.mark.parametrize("pad", [None, float("nan"), "", "   ", pd.NA])
+    def test_empty_trailing_cells_are_padding(self, pad) -> None:
+        frame = _frame({"Long": _normal(708, 10.0, 0.2, 200),
+                        "Short": _normal(709, 10.0, 0.2, 40) + [pad, pad]})
+        r = run_study(frame, [CharacteristicSpec("Short", lsl=9.0, usl=11.0,
+                                                 subgroup_size=1)]).results[0]
+        meth = r.bundle.methodology
+        assert (meth.n_input_rows, meth.n_excluded, meth.exclusion_notes) == (40, 0, ())
 
     def test_blank_column_fails(self) -> None:
         frame = _frame({"Long": VALID, "Empty": [None]})

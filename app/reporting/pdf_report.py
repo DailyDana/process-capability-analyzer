@@ -220,8 +220,12 @@ def _chart_label(text: str) -> str:
 # Styling
 # ---------------------------------------------------------------------------
 _BRAND = colors.HexColor("#1F3B6F")
-_LIMIT_RED = colors.HexColor("#B00020")
-_OK_GREEN = colors.HexColor("#2C7A2C")
+#: Status colours, the one place they are written: red for a limit, an unstable
+#: process or a failure, green for a good result (markup and table styles use these).
+LIMIT_RED_HEX = "#B00020"
+OK_GREEN_HEX = "#2C7A2C"
+_LIMIT_RED = colors.HexColor(LIMIT_RED_HEX)
+_OK_GREEN = colors.HexColor(OK_GREEN_HEX)
 
 # The Helvetica objects below are imported by the MSA reports (msa_pdf.py,
 # nonnormal_report.py) and stay as they are. This module's own sections use
@@ -356,7 +360,7 @@ def _cover(story: list, bundle: AnalysisBundle) -> None:
     if cap.stability is not None and not cap.stability.is_stable:
         story.append(Spacer(1, 2 * mm))
         story.append(_p(
-            "<font color='#B00020'><b>Stability caution:</b> the process is out "
+            f"<font color='{LIMIT_RED_HEX}'><b>Stability caution:</b> the process is out "
             "of statistical control. Capability and performance indices in this "
             "report are reported unchanged but must not be interpreted as "
             "reliable evidence of future process performance until the special "
@@ -486,11 +490,11 @@ def _spc(story: list, bundle: AnalysisBundle,
             "Process stability was not assessed for this analysis.", _U_BODY))
     elif cap.stability.is_stable:
         story.append(_p(
-            "<font color='#2C7A2C'><b>Process is statistically STABLE</b> — no "
+            f"<font color='{OK_GREEN_HEX}'><b>Process is statistically STABLE</b> — no "
             "control-rule violations detected.</font>", _U_BODY))
     else:
         story.append(_p(
-            f"<font color='#B00020'><b>Process is statistically UNSTABLE</b> — "
+            f"<font color='{LIMIT_RED_HEX}'><b>Process is statistically UNSTABLE</b> — "
             f"{cap.stability.n_violations} violation(s); rules triggered: "
             f"{para_text(', '.join(cap.stability.triggered_rule_ids))}.</font>", _U_BODY))
 
@@ -548,7 +552,7 @@ def _capability(story: list, bundle: AnalysisBundle) -> None:
 
     if cap.stability is not None and not cap.stability.is_stable:
         story.append(_p(
-            "<font color='#B00020'><b>Important:</b> the process is unstable; "
+            f"<font color='{LIMIT_RED_HEX}'><b>Important:</b> the process is unstable; "
             "the indices below do not constitute trustworthy evidence of future "
             "performance (see section 3).</font>", _U_BODY))
         story.append(Spacer(1, 2 * mm))
@@ -612,10 +616,10 @@ def _capability(story: list, bundle: AnalysisBundle) -> None:
         story.append(Spacer(1, 3 * mm))
         story.append(_p("<b>Reliability warnings</b>", _U_H2))
         sev_hex = {
-            "critical": "#B00020",
+            "critical": LIMIT_RED_HEX,
             "warning": "#B45F04",
             "notice": "#7F6000",
-            "info": "#2C7A2C",
+            "info": OK_GREEN_HEX,
         }
         for w in cap.warnings:
             hex_color = sev_hex.get(w.severity.value, "#000000")

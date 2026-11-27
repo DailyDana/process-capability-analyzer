@@ -20,7 +20,9 @@ The left-out blocks are reported per characteristic.
 Trailing blanks: in a wide table a shorter column is padded with blank cells
 up to the length of the longest one. Rows after the last non-blank cell of a
 column are not inputs of that characteristic: they are not counted, noted or
-cut into blocks. Blanks in the middle of a column are handled as usual.
+cut into blocks. Only empty cells are padding: a missing marker the operator
+typed (``-``, ``n/a``) is part of the column and noted. Blanks in the middle of
+a column are handled as usual.
 
 Like the other services, ordinary user errors never raise: a characteristic
 that cannot be analysed comes back as ``FAILED`` with the reason in
@@ -37,7 +39,7 @@ from typing import Any, Optional, Sequence
 
 import pandas as pd
 
-from app.data.validation import DetailedCleaning, RowStatus
+from app.data.validation import DetailedCleaning
 from app.interpret.thresholds import InterpretationThresholds
 from app.reporting.bundle import AnalysisBundle, ExportMeta
 from app.services.analysis import (
@@ -190,14 +192,24 @@ def _cell(value: Any) -> Any:
     return value
 
 
-def _trim_trailing_blanks(raw: list) -> list:
-    """The column without the blank cells after its last non-blank cell.
+def _is_empty(value: Any) -> bool:
+    """An empty cell: None, NaN or text of only blanks (pandas' NA is None by now)."""
+    if value is None:
+        return True
+    if isinstance(value, float) and math.isnan(value):
+        return True
+    return isinstance(value, str) and not value.strip()
 
-    "Blank" is what the cleaning layer calls missing (None, NaN, empty text).
+
+def _trim_trailing_blanks(raw: list) -> list:
+    """The column without the empty cells after its last non-empty cell.
+
+    Only empty cells (None, NaN, empty or blank text) are padding. A missing
+    marker the operator typed (``-``, ``n/a``, ``NA`` ...) belongs to the
+    column: the cleaning layer reads it as missing and notes it.
     """
-    records = clean_column(raw).records
-    end = len(records)
-    while end and records[end - 1].status is RowStatus.MISSING:
+    end = len(raw)
+    while end and _is_empty(raw[end - 1]):
         end -= 1
     return raw[:end]
 
