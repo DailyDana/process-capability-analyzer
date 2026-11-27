@@ -144,6 +144,75 @@ def _fold(text: str) -> str:
     return "".join(ch for ch in text if ch.isalnum())
 
 
+def _name_key(value: Any) -> str:
+    """A characteristic or column name for matching: NFC (a decomposed ``ç`` is ``ç``), stripped."""
+    return unicodedata.normalize("NFC", str(value)).strip()
+
+
+# ---------------------------------------------------------------------------
+# Units (decisions F1 and F2)
+# ---------------------------------------------------------------------------
+#: Words a unit row under the header may hold (compared case-folded, so ``MM`` is ``mm``
+#: and the micro sign is the Greek mu). A cell is a unit when every word of it is
+#: one of these, an exponent allowed (``mm²``, ``N·m``, ``Ra µm``, ``°C``, ``%``).
+_UNIT_WORDS = frozenset(word.casefold() for word in (
+    "m", "dm", "cm", "mm", "µm", "um", "nm", "km", "in", "inch", "ft", "mil", "thou", "µin",
+    "°", "deg", "rad", "mrad", "°c", "°f",
+    "g", "kg", "mg", "lb", "oz",
+    "n", "kn", "mn", "nm", "lbf", "kgf", "ncm", "nmm",
+    "pa", "kpa", "mpa", "gpa", "bar", "mbar", "psi",
+    "s", "ms", "µs", "sec", "min", "h", "hz", "khz", "mhz", "rpm",
+    "v", "mv", "kv", "ma", "ω", "ohm", "kω", "mω", "w", "kw",
+    "hrc", "hrb", "hra", "hb", "hbw", "hv", "hk", "shore",
+    "ra", "rz", "rq", "rt", "rmax",
+    "%", "‰", "ppm", "l", "ml", "cc",
+))
+_UNIT_SPLIT = re.compile(r"[\s/·⋅*.\-]+")
+_UNIT_EXPONENT = "²³¹⁰⁴⁵⁶⁷⁸⁹⁻0123456789^"
+#: Longest unit row cell taken as a unit.
+_UNIT_TEXT_LIMIT = 16
+#: Metric length units and their size in micrometres (decision F2: tolerances are converted
+#: between these only).
+_LENGTH_IN_UM = {"µm": 1, "um": 1, "mm": 1_000, "cm": 10_000, "m": 1_000_000}
+
+
+def _unit_text(value: Any) -> str:
+    """A unit as written, without one pair of enclosing brackets: ``(mm)`` is ``mm``."""
+    text = " ".join(unicodedata.normalize("NFC", str(value)).split())
+    if len(text) >= 2 and text[0] + text[-1] in ("()", "[]"):
+        text = text[1:-1].strip()
+    return text
+
+
+def _is_unit_text(value: Any) -> bool:
+    """Whether a cell is a unit (``mm``, ``µm``, ``HRC``, ``N·m``), not a note or a missing marker."""
+    if not isinstance(value, str):
+        return False
+    text = _unit_text(value)
+    if not text or len(text) > _UNIT_TEXT_LIMIT:
+        return False
+    words = [w for w in _UNIT_SPLIT.split(text) if w]
+    return bool(words) and all(w.rstrip(_UNIT_EXPONENT).casefold() in _UNIT_WORDS for w in words)
+
+
+def _unit_key(unit: str) -> str:
+    """A unit for comparison: NFC, the Greek mu as the micro sign, no blanks."""
+    return "".join(_unit_text(unit).replace("μ", "µ").split())
+
+
+def _length_um(unit: str) -> Optional[int]:
+    """Size of a metric length unit in micrometres, None for any other unit."""
+    return _LENGTH_IN_UM.get(_unit_key(unit).lower())
+
+
+def _same_unit(a: str, b: str) -> bool:
+    """Whether two units are the same (``mm`` and ``MM``, ``µm`` and ``um``); ``Nm`` is not ``nm``."""
+    if _unit_key(a) == _unit_key(b):
+        return True
+    size = _length_um(a)
+    return size is not None and size == _length_um(b)
+
+
 def _extension(filename: str) -> str:
     name = (filename or "").strip().lower()
     for ext in _EXCEL_EXTENSIONS + _TEXT_EXTENSIONS + (".xls",):
@@ -536,6 +605,73 @@ def _frame_from_grid(
     return frame, warnings
 
 
+def _is_reading(value: Any) -> bool:
+    return isinstance(value, numbers.Real) and not isinstance(value, bool) and not _is_blank(value)
+
+
+def _take_unit_row(
+    frame: pd.DataFrame, label: str
+) -> tuple[pd.DataFrame, dict[str, str], list[str]]:
+    """The data table without a unit row under its header, the units it gave, and warnings.
+
+    Decision F1. Only the first row under the header is looked at. It is a unit
+    row when every filled cell of it is a unit (``mm``, ``µm``, ``HRC``; see
+    ``_is_unit_text``) and, in each of those columns, the next filled cell is a
+    number. Such a row is taken out of the readings (so subgroups start at the
+    row after it) with a warning; ``row_numbers`` stay physical. A first row of
+    text only that is not a unit row (a note, a second header) stays a data row
+    as before, the cleaning excludes it with a note, and a warning says that the
+    subgroups counted from it may be shifted. A first row with any number in it
+    is ordinary data.
+    """
+    if len(frame) < 2:
+        return frame, {}, []
+    first = [frame.iat[0, j] for j in range(frame.shape[1])]
+    filled = [(j, v) for j, v in enumerate(first) if not _is_blank(v)]
+    if not filled or any(not isinstance(v, str) for _, v in filled):
+        return frame, {}, []
+    numbers_ = frame.attrs.get("row_numbers")
+    physical = numbers_[0] if isinstance(numbers_, list) and numbers_ else 2
+
+    def next_is_reading(j: int) -> bool:
+        for value in frame.iloc[1:, j].tolist():
+            if not _is_blank(value):
+                return _is_reading(value)
+        return False
+
+    if not all(_is_unit_text(v) and next_is_reading(j) for j, v in filled):
+        example = str(filled[0][1]).strip()
+        if len(example) > 40:
+            example = example[:40] + "…"
+        return frame, {}, [
+            f"Row {physical} of {label}, the first row under the header, holds only text "
+            f"(for example '{example}') and no measurements. It was read as a data row, so "
+            "subgroups of consecutive rows are counted from it; if it is not a measurement row "
+            "(a note or a second header row), delete it, or every subgroup after it is shifted "
+            "by one row."
+        ]
+    columns: dict[int, Any] = {}
+    for j in range(frame.shape[1]):
+        cells = frame.iloc[1:, j].tolist()
+        if all(_is_blank(v) or _is_reading(v) for v in cells):
+            columns[j] = np.array([np.nan if _is_blank(v) else v for v in cells], dtype="float64")
+        else:
+            columns[j] = pd.Series(cells, dtype=object)
+    body = pd.DataFrame(columns)
+    body.columns = frame.columns
+    body.attrs = dict(frame.attrs)
+    if isinstance(numbers_, list):
+        body.attrs["row_numbers"] = numbers_[1:]
+    units = {_name_key(frame.columns[j]): _unit_text(v) for j, v in filled}
+    shown = ", ".join(f"'{frame.columns[j]}': {_unit_text(v)}" for j, v in filled[:5])
+    if len(filled) > 5:
+        shown += f" and {len(filled) - 5} more"
+    return body, units, [
+        f"Row {physical} of {label} was read as a unit row ({shown}), not as measurements; "
+        "the subgroups start at the row after it."
+    ]
+
+
 def _read_grid(
     raw: bytes,
     filename: str,
@@ -907,6 +1043,8 @@ def _comma_in_spec_message(key: str, text: str) -> str:
 
 def parse_specs(
     frame: pd.DataFrame,
+    *,
+    units: Optional[dict[str, str]] = None,
 ) -> tuple[tuple[CharacteristicSpec, ...], list[str], list[str]]:
     """Turn a specification table into specs, errors and warnings.
 
@@ -930,6 +1068,10 @@ def parse_specs(
     found. Rows without a name are skipped. Row numbers are the physical rows of
     the file or sheet when the frame comes from this module (header row 1 when
     the frame was built by hand).
+
+    ``units`` are the units a unit row of the data gave, by column name
+    (decision F1): one fills a blank unit cell; when both are given and differ,
+    the specification table wins with a warning.
     """
     errors: list[str] = []
     warnings: list[str] = []
@@ -999,6 +1141,17 @@ def parse_specs(
             continue
         problems: list[str] = []
         row_warnings: list[str] = []
+
+        unit_cell = cell(row, "unit")
+        unit = None if _is_blank(unit_cell) else _name_text(unit_cell) or None
+        row_unit = (units or {}).get(_name_key(name))
+        if unit is None:
+            unit = row_unit
+        elif row_unit is not None and not _same_unit(unit, row_unit):
+            row_warnings.append(
+                f"Row {number}: the unit '{unit}' of '{name}' differs from '{row_unit}' in the "
+                "unit row of the data; the unit of the specification table was used."
+            )
 
         def limit(key: str) -> Optional[float]:
             value, bad = _number(cell(row, key), decimal_comma)
@@ -1095,9 +1248,6 @@ def parse_specs(
                         f"chart '{_name_text(chart_cell)}' is not recognised; use xbar_r, xbar_s, "
                         "imr, or leave it empty or 'auto'."
                     )
-
-        unit_cell = cell(row, "unit")
-        unit = None if _is_blank(unit_cell) else _name_text(unit_cell) or None
 
         message = f"Row {number}: " + " ".join(problems) if problems else None
         if message:
@@ -1212,6 +1362,8 @@ def _load_study(
         raise _unsupported(filename)
 
     frame, data_warnings = _frame_from_grid(grid, data_label, convert=True, infer_numbers=True)
+    frame, row_units, unit_row_warnings = _take_unit_row(frame, data_label)
+    data_warnings += unit_row_warnings
 
     if spec_grid is None:
         spec_label = f"'{specs_filename or 'the specification file'}'"
@@ -1241,7 +1393,7 @@ def _load_study(
     except ValueError as exc:
         raise ValueError(f"The specification table is unusable: {exc}") from None
 
-    specs, errors, warnings = parse_specs(spec_frame)
+    specs, errors, warnings = parse_specs(spec_frame, units=row_units)
     if not specs:
         raise ValueError(
             "; ".join(errors)
