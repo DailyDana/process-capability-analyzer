@@ -31,6 +31,32 @@ Suggested settings: X-bar/R chart, subgroup size 5, Nelson rules. Both files
 are offered under *Example data* on the capability page with these settings
 (the 40-subgroup file with limits from the first 25 subgroups).
 
+## study_shaft.xlsx — synthetic
+
+A made-up capability study of a turned shaft: seven characteristics (six with
+data) measured on 125 parts in production order (25 subgroups of 5). The data
+is **synthetic**: it comes from a random generator with a fixed seed and
+describes no real part, customer or company. It is made by
+`tools/make_sample_study.py`, and a test runs that script again and compares it
+with the workbook, so the file cannot drift from the script.
+
+The `Data` sheet has one column per characteristic and the `Specs` sheet one row
+per characteristic. Each characteristic is built to show one status of the
+study report:
+
+| characteristic | status | what it shows |
+|---|---|---|
+| `Ø25 h6 çap` (mm) | capable | centred and tight |
+| `Boy 120` (mm) | marginal | small spread, mean off the nominal; one blank cell leaves out its subgroup |
+| `Kanal genişliği 8` (mm) | not capable | in control, but too much variation for the tolerance |
+| `Yatak çapı Ø30` (mm) | unstable | the mean shifts half way through; indices alone look fine |
+| `Yüzey pürüzlülüğü Ra` (µm) | capable | upper limit only, right-skewed data, normality rejected |
+| `Sertlik` (HRC) | capable | individual readings (I-MR); blank and text cells left out with notes |
+| `Eş eksenlilik` (mm) | not analysed | a `Specs` row without a data column |
+
+The report made from it is `docs/samples/study_shaft_en.pdf`
+(`python -m app study examples/study_shaft.xlsx ...`, see the README).
+
 ## sample_measurements.csv — synthetic
 
 58 observations: a stable process seeded with one gross outlier and a sustained

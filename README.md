@@ -78,6 +78,10 @@ production measurement data.
 - **Reliability guards:** small-sample, few-subgroups, zero-variation,
   non-normality (Shapiro–Wilk + Anderson–Darling), and instability warnings —
   advisory, never suppressing the numbers.
+- **Capability study for several characteristics:** one Excel file (or CSV plus
+  a specification table) in, one PDF report out, from the command line:
+  every characteristic analysed with the same engine as the capability page,
+  ranked worst first (see the section below).
 - **Reporting:** full-precision CSV, Excel workbooks and PDF reports with
   embedded charts for capability, Type-1 and Gage R&R studies, plus PNG/SVG
   chart export.
@@ -214,6 +218,114 @@ The *Type-1 gauge (MSA)* page takes a single column of readings of one
 reference part, plus the reference value, the tolerance and, optionally, the
 resolution. K and L (20% and 6 by default) are in the sidebar.
 
+## Capability study for several characteristics
+
+A customer file usually holds many characteristics. The `study` command reads
+one measurement table and one specification table and writes a single PDF: a
+summary table with the worst characteristic first, then one section per
+characteristic with the same charts, indices and interpretation as the
+capability page. The numbers are the ones a single analysis of that column
+gives.
+
+**Input.** A workbook with a data sheet and a sheet called `Specs`, or a CSV
+data file plus a separate specification file (`--specs`).
+
+- The data sheet is wide: one column per characteristic, one row per part in
+  production order, the column header being the characteristic's name. With
+  subgroups, every `n` consecutive rows form one subgroup. A shorter column may
+  be left blank below its last value.
+- `Specs` has one row per characteristic. Accepted headers (case, punctuation
+  and a unit in brackets at the end do not matter; Turkish names work, with or
+  without the dotted and dotless i):
+  `characteristic` (`karakteristik`, `özellik`, `name`, `ad`), `lsl`
+  (`alt limit`), `usl` (`üst limit`), `nominal` (`hedef`, `target`), `unit`
+  (`birim`), `subgroup size` (`n`, `altgrup`) and `chart` (`xbar_r`, `xbar_s`,
+  `imr` or `auto`). Instead of limits, a `nominal` with tolerance columns
+  (`tolerance`, `upper tolerance`, `lower tolerance`) gives them. A column the
+  loader does not recognise is ignored with a warning.
+- Semicolon-separated CSV files and decimal commas (`12,5`) are read, so a file
+  saved by a Turkish Excel opens as it is. Text that could be read in two ways
+  is never changed silently: it is either left out with a note or read one way
+  with a warning, and both go into the report.
+
+**Run it** on the synthetic shaft study in this repository (from the repository
+root, with the environment from the installation section active):
+
+```bash
+python -m app study examples/study_shaft.xlsx --out shaft_report.pdf --title "Capability study: turned shaft (synthetic data)" --part-id "SHAFT-001"
+```
+
+```
+#  Characteristic        Unit    n  Chart  Stable     Cp    Cpk     Pp    Ppk  Status        Note
+-  --------------------  ----  ---  -----  ------  -----  -----  -----  -----  ------------  ----------------------------------------
+1  Eş eksenlilik         mm    n/a         n/a       n/a    n/a    n/a    n/a  Not analysed  Column 'Eş eksenlilik' was not found in…
+2  Yatak çapı Ø30        mm    125  X̄–R    no      2.228  1.996  1.687  1.511  Unstable
+3  Kanal genişliği 8     mm    125  X̄–R    yes     0.644  0.635  0.648  0.640  Not capable
+4  Boy 120               mm    120  X̄–R    yes     1.897  1.140  1.921  1.154  Marginal      1 incomplete subgroup left out
+5  Sertlik               HRC   121  I–MR   yes     1.671  1.601  1.694  1.623  Capable
+6  Yüzey pürüzlülüğü Ra  µm    125  X̄–R    yes       n/a  1.679    n/a  1.673  Capable
+7  Ø25 h6 çap            mm    125  X̄–R    yes     1.775  1.763  1.702  1.690  Capable
+
+Report:  <repository>/shaft_report.pdf
+```
+
+The data in `examples/study_shaft.xlsx` is synthetic; it is made by
+`tools/make_sample_study.py` and each characteristic is built to show one
+status. `Eş eksenlilik` has a specification row but no data column on purpose,
+so the report lists it as not analysed and the command exits with code 1. The
+finished report is in [`docs/samples/study_shaft_en.pdf`](docs/samples/study_shaft_en.pdf).
+
+Useful options (`python -m app study --help` lists all of them):
+
+| option | meaning |
+|---|---|
+| `--specs FILE` | specification table from a separate file (needed for CSV data) |
+| `--sheet NAME`, `--specs-sheet NAME` | data sheet; name of the specification sheet (default `Specs`) |
+| `--subgroup-size N` | subgroup size for rows of `Specs` that give none (default 5) |
+| `--rules {nelson,western_electric,all}` | run rules for the control charts (default `nelson`) |
+| `--unordered` | the rows are not in production order: no control charts, Pp/Ppk only |
+| `--out REPORT.pdf` | report file (default `<data name>_study.pdf` next to the data) |
+| `--summary SUMMARY.csv` | also write the summary table as CSV |
+| `--title`, `--part-id`, `--customer`, `--prepared-by` | text on the cover |
+| `--calculations` | add each characteristic's calculations table (show your work) |
+| `--quiet` | print nothing on standard output |
+
+Exit codes: `0` the report was written and every characteristic was analysed
+(an unstable or not capable process is a result, not an error); `1` the report
+was written but at least one characteristic could not be analysed (the report
+says why); `2` the input could not be read, the arguments are wrong or the
+output could not be written; `130` stopped with Ctrl+C. An existing report is
+replaced; the command never writes over its input files.
+
+**Installation as a package.** The package is not on PyPI yet. From a clone,
+`pip install .` installs the analysis core and the `spc-analyzer` command (the
+same as `python -m app`); `pip install ".[ui]"` adds Streamlit for the web
+interface. The command-line interface does not import Streamlit.
+
+### Limits and known behaviour
+
+- The single-characteristic capability page (Streamlit) cuts the cleaned values
+  into consecutive subgroups, while a study leaves out a whole subgroup when one
+  of its rows is blank or invalid, so the same column can give a different
+  number of subgroups on the two paths.
+- In Excel, TRUE and FALSE cells count as the numbers 1 and 0, and the data
+  sheet is the first sheet that is not `Specs`, even when that sheet is hidden
+  (name the sheet with `--sheet`).
+- A file is limited to 50 MB (400 MB once an Excel file is unpacked), 1,048,576
+  rows, 2,000 columns and 10 million cells (empty cells inside the used range
+  count); a specification header longer than 256 characters is ignored.
+- The summary CSV (`--summary`) uses commas; in Excel locales that expect a
+  semicolon (Turkish, for one), a double click opens it in a single column, so
+  import it with *Data > From Text/CSV* instead.
+- `--quiet` silences the progress line and the table, but warnings about the
+  file and the number of characteristics that could not be analysed still go to
+  standard error.
+- The status is decided on the unrounded index, so a table value shown as
+  `1.330` can be below the 1.33 limit.
+- Row numbers in the exclusion notes of a report count the data rows from 0,
+  not the rows of the sheet (the first data row is `Row 0`, sheet row 2);
+  warnings from reading the files use the row numbers of the file.
+
 ## Example
 
 ### Verification against published results
@@ -315,7 +427,7 @@ The chart image above is the actual output for this dataset.
 python -m pytest
 ```
 
-The suite currently contains **1143 tests** (all passing, on Python 3.10 / 3.11 / 3.12 in CI), covering:
+The suite currently contains **2103 tests** (all passing, on Python 3.10 / 3.11 / 3.12 in CI; one is skipped unless the golden files are being regenerated), covering:
 
 - known-answer verification of every statistic against independently
   hand-computed values (constants are additionally cross-validated against
@@ -342,6 +454,9 @@ The suite currently contains **1143 tests** (all passing, on Python 3.10 / 3.11 
   ANOVA implementation (statsmodels, stored as fixtures), a hand-computed study
   and a Monte Carlo unbiasedness check,
 - execution of the real Streamlit pages via Streamlit's `AppTest` harness.
+- capability studies of several characteristics: the file loader, sameness of every
+  study number with a single analysis, the PDF report, the command line and the
+  synthetic example study (regenerated and compared with the committed workbook).
 
 Code-coverage percentages are not claimed because coverage is not currently
 measured.

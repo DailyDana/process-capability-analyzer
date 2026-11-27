@@ -8,6 +8,31 @@
   the first 25 subgroups; a synthetic individuals series) and presets the chart,
   subgroup size, specification limits and limit source. It never replaces data
   the user loaded without asking.
+- **Capability study for several characteristics**: a service that analyses every
+  column of a wide table against its own specification row with the existing
+  engine (same numbers as a single analysis), classifies each characteristic
+  (not analysed, not assessable, unstable, not capable, marginal, capable) and
+  ranks them worst first. Subgroups are aligned to the sheet's row blocks: a
+  blank cell leaves out its whole subgroup, and the left-out blocks are reported.
+- **Study file loader**: reads an Excel workbook (data sheet plus `Specs` sheet)
+  or a CSV with a separate specification file; English and Turkish headers,
+  `;` and tab separators, decimal commas, limits from a nominal and tolerances,
+  size limits checked while reading, and warnings for anything that could be
+  read two ways. Numbers are never changed silently.
+- **Study PDF**: one report with a cover, a summary table and one section per
+  characteristic, with the notes from reading the file.
+- **Unicode font in PDF reports**: DejaVu Sans (shipped with matplotlib) replaces
+  Helvetica in the capability and study reports, so names such as `Ø25 h6 çap`
+  and units such as `µm` print correctly.
+- **Command line**: `spc-analyzer study DATA` (or `python -m app study DATA`)
+  writes the report and prints the summary; options for the specification file,
+  sheets, subgroup size, rules, cover text and a CSV summary; exit codes 0, 1,
+  2 and 130.
+- **Packaging**: `pip install .` installs the core and the `spc-analyzer`
+  command; the `ui` extra adds Streamlit and the `dev` extra the test tools.
+- **Example study and sample report**: `examples/study_shaft.xlsx` (synthetic
+  turned-shaft data, made by `tools/make_sample_study.py`) and its report
+  `docs/samples/study_shaft_en.pdf`.
 
 ## 0.5.0 (2026-11-20)
 
