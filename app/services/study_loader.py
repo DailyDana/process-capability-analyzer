@@ -646,10 +646,27 @@ _WORD = re.compile(r"[^\W_]+")
 _TOLERANCE_WORDS = ("tolerance", "tolerans", "tol")
 _UPPER_WORDS = ("upper", "plus", "arti", "üst", "ust")
 _LOWER_WORDS = ("lower", "minus", "eksi", "alt")
-#: Words that make a tolerance header mean a limit or a total band rather than a
-#: deviation (decision 28, folded): such a header is not recognised.
-_UNSURE_WORDS = frozenset(
-    ("max", "maks", "min", "limit", "limiti", "sinir", "siniri", "total", "toplam", "range")
+#: Words that make a tolerance header mean a limit, a total band or a one-sided
+#: tolerance rather than a symmetric deviation (decision 28, folded with ``_fold``,
+#: so ``ı`` is ``i`` but ``ğ`` stays): such a header is not recognised. Long and
+#: plural forms are listed too; ``sided`` is ``one-sided`` and ``two-sided``.
+_UNSURE_WORDS = frozenset((
+    "max", "maks", "maximum", "maksimum", "min", "minimum",
+    "limit", "limiti", "limits", "limitler", "sinir", "siniri", "sinirlar", "sinirlari",
+    "total", "toplam", "range", "aralik", "araliği",
+    "unilateral", "sided",
+))
+#: Turkish "tek taraflı" / "tek yönlü" (one-sided); ``text`` is already folded (``ı`` as ``i``).
+_ONE_SIDED_TR = re.compile(r"\btek[\s\-]*(?:tarafl[ıi]|y[öo]nl[üu])")
+#: ``min`` that is part of a unit, not a word for a lower limit: ``1/min``, ``m/min``,
+#: ``N·min`` (after a slash or a product sign), ``min-1``, ``min^-1``, ``min⁻¹``.
+_MIN_IN_UNIT = re.compile(
+    r"(?<=[/\u00b7\u22c5*\u00d7])\s*min\b|\bmin\^?[-\u2212\u207b][1\u00b9](?!\d)"
+)
+#: Two signed numbers in one bracket, ``(+0/-0.2)``: the header holds values, not a name.
+_SIGNED_PAIR = re.compile(
+    r"[+\uff0b\ufe62]\s*\d.*[-\u2010-\u2015\u2212\uff0d\ufe63]\s*\d"
+    r"|[-\u2010-\u2015\u2212\uff0d\ufe63]\s*\d.*[+\uff0b\ufe62]\s*\d"
 )
 #: A tolerance name once folded: an optional side word, the tolerance word, an optional side word.
 _TOLERANCE_NAME = re.compile(
@@ -716,8 +733,9 @@ def _sign_marks(text: str) -> tuple[bool, bool]:
 def _dash_before_unit(text: str) -> bool:
     """Whether a lone dash stands between the name and a unit at the end (decision 29).
 
-    ``tolerance – (mm)``: the dash follows a letter or digit, only a bracket
-    holding a unit comes after it, and nothing else in the header is a sign.
+    ``tolerance – (mm)``: the dash follows a letter or digit (or the dot of an
+    abbreviation, ``tol. – (mm)``), only a bracket holding a unit comes after it,
+    and nothing else in the header is a sign.
     """
     unit = _BRACKET_SUFFIX.search(text)
     if unit is None or not _WORD.search(unit.group()):
@@ -725,7 +743,7 @@ def _dash_before_unit(text: str) -> bool:
     head = text[: unit.start()].rstrip()
     if not head or head[-1] not in _HEADER_MINUS:
         return False
-    name = head[:-1].rstrip()
+    name = head[:-1].rstrip().rstrip(".")  # "Tol. – (mm)": the dot of an abbreviation is not a sign
     if not name or not name[-1].isalnum():
         return False
     return not any(_sign_marks(name + " " + unit.group().strip()))
@@ -754,9 +772,12 @@ def _classify_header(raw: Any) -> HeaderMatch:
        out (``Üst-Tolerans``, ``Tol Lower``, ``Tolerance Upper``, ``Tol (mm) +``).
        Only that exact shape counts, so ``Upper Tolerance Limit``,
        ``Tolerance Class`` and ``Tol Max`` stay unrecognised.
-    5. A tolerance header with a word for a limit or a total band anywhere,
-       brackets included (``Tol (min)``, ``Tolerance (Upper Limit)``,
-       ``Tolerans (toplam)``; see ``_UNSURE_WORDS``), is not recognised: no guess.
+    5. A tolerance header with a word for a limit, a total band or one side only
+       anywhere, brackets included (``Tol (min)``, ``Tolerance (Upper Limits)``,
+       ``Tolerans (toplam)``, ``Tol (unilateral)``, ``Tolerans (tek taraflı)``; see
+       ``_UNSURE_WORDS``), or two signed numbers in a bracket (``Tol (+0/-0.2)``),
+       is not recognised: no guess. A ``min`` that is part of a unit (``1/min``,
+       ``min-1``, ``N·min``) is not such a word.
     6. Side words (Upper/Lower, Plus/Minus, Üst/Alt, Artı/Eksi), in the name or
        in a bracket (``Tol (alt)``, ``Tolerance (Upper)``), decide the side:
        ``tol_plus`` or ``tol_minus``. Words for both sides inside brackets
@@ -804,8 +825,13 @@ def _classify_header(raw: Any) -> HeaderMatch:
         if key is None and not _fold(name) and plus and minus:
             return HeaderMatch("tol")  # a header that is only a sign mark, like "+/-"
         return HeaderMatch(key)
-    if any(_fold(word) in _UNSURE_WORDS for word in _WORD.findall(text)):
-        return HeaderMatch(None)  # a limit or a total band, perhaps: not guessed
+    words = _WORD.findall(_MIN_IN_UNIT.sub(" ", text))
+    if (
+        any(_fold(word) in _UNSURE_WORDS for word in words)
+        or _ONE_SIDED_TR.search(text)
+        or any(_SIGNED_PAIR.search(content) for content in brackets)
+    ):
+        return HeaderMatch(None)  # a limit, a total band, one side only, perhaps: not guessed
     named = {_side_of_word(match.group(1)), _side_of_word(match.group(3))} - {None}
     bracketed = {
         _side_of_word(_fold(word)) for content in brackets for word in _WORD.findall(content)

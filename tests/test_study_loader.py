@@ -1198,6 +1198,30 @@ TOLERANCE_HEADERS = [
     ("Tolerance — (mm)", "tol_minus"), ("Tolerans - (mm)", "tol_minus"), ("Tol – [mm]", "tol_minus"),
     ("Tolerans – (µm)", "tol_minus"), ("Tol - [µm]", "tol_minus"), ("Upper Tol – (mm)", "tol_plus"),
     ("Lower Tol – (mm)", "tol_minus"), ("Üst Tolerans - (mm)", "tol_plus"),
+    # closing patch, A-1: a dotted abbreviation before the dash is a name too (as without the dot)
+    ("Tol. – (mm)", "tol_minus"), ("Tol. – [µm]", "tol_minus"), ("Tol. - (mm)", "tol_minus"),
+    ("TOL. – (MM)", "tol_minus"), ("Tolerans. - (mm)", "tol_minus"), ("Tol.- (mm)", "tol_minus"),
+    ("Tol – (mm)", "tol_minus"), ("Üst Tol. – (mm)", "tol_plus"), ("Alt Tol. – (mm)", "tol_minus"),
+    # A-2: long and plural forms of the unsure words: not recognised
+    ("Tolerance (Minimum)", None), ("Tolerance (Maximum)", None), ("Tolerans (maksimum)", None),
+    ("Tolerans (minimum)", None), ("Tolerance (Upper Limits)", None), ("Tolerance (Lower Limits)", None),
+    ("Tol (limitler)", None), ("Tolerans (sınırlar)", None), ("Tolerans (sınırları)", None),
+    ("Tolerans (aralık)", None), ("Tolerans (aralığı)", None), ("TOLERANS (ARALIĞI)", None),
+    ("Tolerans (ÜST SINIRLAR)", None),
+    # B-1: "min" that is part of a unit is not an unsure word; a bare "min" still is
+    ("Tol (1/min)", "tol"), ("Tol (m/min)", "tol"), ("Tol (l/min)", "tol"), ("Tol (mm/min)", "tol"),
+    ("Tol (U/min)", "tol"), ("Tol (min-1)", "tol"), ("Tol (min⁻¹)", "tol"), ("Tol (min^-1)", "tol"),
+    ("Tolerance (N·min)", "tol"), ("Tol [1/min]", "tol"),
+    ("Tol (min)", None), ("Tol Min", None), ("Tol (min.)", None), ("Tol (max/min)", None),
+    ("Tol (min-10)", None), ("Tolerance (Minimum/min)", None),
+    # B-2: one-sided wording, or two signed numbers in a bracket: not recognised (no invented limit)
+    ("Tol (unilateral)", None), ("Tolerance (one-sided)", None), ("Tolerance (one sided)", None),
+    ("Tolerans (tek taraflı)", None), ("Tolerans (tek yönlü)", None), ("Tolerance (two-sided)", None),
+    ("Tol (+0/-0.2)", None), ("Tol (+0.1/-0.2)", None), ("Tol (-0.1/+0.2)", None),
+    ("Tol (+0,1 / -0,2)", None), ("Tol (＋0.1/－0.2)", None),
+    ("Tol (±0.1)", "tol"), ("Tol (+0.1)", "tol_plus"), ("Tolerance (-0.05)", "tol_minus"),
+    ("Tol (+/- 0.1)", "tol"), ("Tol (bilateral)", "tol"), ("Tolerance (per side)", "tol"),
+    ("Tolerans (çift yönlü)", "tol"),
     # decision 30 (headers longer than 256 characters): TestLongHeaders
     # not tolerance columns: unchanged
     ("LSL", "lsl"), ("LSL (mm)", "lsl"), ("LSL (-)", "lsl"), ("LSL –", "lsl"), ("ASL", "lsl"),
@@ -1733,3 +1757,57 @@ class TestLongHeaders:
             assert elapsed < 2.0, (label, elapsed)
             assert any("longer than 256 characters" in w for w in study.warnings), label
             assert (study.specs[0].lsl, study.specs[0].usl) == (None, None), label
+
+
+class TestClosingPatchEndToEnd:
+    """Dotted names, long unsure words, units with min and one-sided headers through load_study."""
+
+    DATA = _csv("D\n" + "".join(f"{v}\n".replace(".", ",") for v in _wave(40, 10.0, 0.01)))
+
+    def _study(self, headers: str, values: str):
+        study = load_study(
+            self.DATA, "d.csv",
+            specs_data=_csv(f"characteristic;nominal;{headers};n\nD;10;{values};1\n"),
+            specs_filename="s.csv",
+        )
+        assert study.ok, study.error
+        return study
+
+    def test_dotted_name_before_the_dash_warns_like_the_undotted_one(self):
+        for header, fix in (("Tol. – (mm)", "Tol. (mm)"), ("Tol. – [µm]", "Tol. [µm]"),
+                            ("Tol. - (mm)", "Tol. (mm)"), ("Tolerans. - (mm)", "Tolerans. (mm)"),
+                            ("Tol – (mm)", "Tol (mm)")):
+            study = self._study(header, "0,2")
+            assert (study.specs[0].lsl, study.specs[0].usl) == pytest.approx((9.8, None)), header
+            (warning,) = study.warnings
+            assert f"Column '{header}'" in warning and "tol_minus" in warning, warning
+            assert fix in warning, warning
+
+    def test_dotted_name_with_an_upper_column_or_a_side_word_is_quiet(self):
+        study = self._study("Tol. – (mm);Tol. + (mm)", "0,2;0,1")
+        assert (study.specs[0].lsl, study.specs[0].usl) == pytest.approx((9.8, 10.1))
+        assert study.warnings == ()
+        study = self._study("Üst Tol. – (mm);Alt Tol. – (mm)", "0,1;0,2")
+        assert (study.specs[0].lsl, study.specs[0].usl) == pytest.approx((9.8, 10.1))
+        assert study.warnings == ()
+
+    def test_unsure_headers_give_no_limits_and_a_warning(self):
+        for headers, values in (
+            ("Tolerance (Minimum)", "-0,1"), ("Tolerance (Maximum)", "0,3"),
+            ("Tolerans (maksimum)", "0,3"), ("Tolerance (Upper Limits);Tolerance (Lower Limits)", "10,2;9,8"),
+            ("Tolerans (sınırlar)", "0,4"), ("Tolerans (aralığı)", "0,4"), ("Tolerans (aralık)", "0,4"),
+            ("Tol (unilateral)", "0,2"), ("Tolerance (one-sided)", "0,2"), ("Tolerans (tek taraflı)", "0,2"),
+            ("Tolerans (tek yönlü)", "0,2"), ("Tol (+0/-0.2)", "0,2"), ("Tol (+0.1/-0.2)", "0,2"),
+            ("Tol (min)", "-0,1"), ("Tol Min", "-0,1"), ("Tol (min.)", "-0,1"),
+        ):
+            study = self._study(headers, values)
+            assert (study.specs[0].lsl, study.specs[0].usl) == (None, None), headers
+            for header in headers.split(";"):
+                assert any(f"Column '{header}'" in w and "not recognised" in w for w in study.warnings), (
+                    header, study.warnings)
+
+    def test_min_inside_a_unit_is_a_symmetric_tolerance_again(self):
+        for header in ("Tol (1/min)", "Tol (m/min)", "Tol (l/min)", "Tol (min-1)", "Tolerance (N·min)"):
+            study = self._study(header, "0,2")
+            assert (study.specs[0].lsl, study.specs[0].usl) == pytest.approx((9.8, 10.2)), header
+            assert study.warnings == (), (header, study.warnings)
