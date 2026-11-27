@@ -419,7 +419,7 @@ def _out(text: str) -> None:
     _say(sys.stdout, text)
 
 
-def _print_warnings(items: Sequence[str]) -> None:
+def _print_warnings(items: Sequence[str], lang: str = DEFAULT_LANG) -> None:
     """The first loader warnings (most important first); the count of the rest.
 
     "See the report" only when the report lists every warning not printed here
@@ -429,12 +429,12 @@ def _print_warnings(items: Sequence[str]) -> None:
         _err(f"warning: {console_text(item)}")
     more = len(items) - MAX_CONSOLE_WARNINGS
     if more > 0:
-        _, not_in_report = listed_warnings(items)
+        _, not_in_report = listed_warnings(items, lang)
         if not_in_report:
-            _err(f"warning: … and {more} more not shown here; {not_in_report} of them are "
-                 "not in the report either.")
+            _err("warning: " + t("cli.more_warnings.partly", lang, more=more,
+                                 not_in_report=not_in_report))
         else:
-            _err(f"warning: … and {more} more; see the report.")
+            _err("warning: " + t("cli.more_warnings", lang, more=more))
 
 
 def _is_glyph_warning(message: warnings.WarningMessage) -> bool:
@@ -567,7 +567,7 @@ def _run_study_command(args: argparse.Namespace) -> int:
             _report_caught(caught_loading, quiet=False)
             raise
     _report_caught(caught_loading, quiet=False)
-    _print_warnings(list(study_input.warnings))
+    _print_warnings(list(study_input.warnings), args.lang)
     if not study_input.ok or study_input.frame is None:
         raise CliError(console_text(study_input.error or "The study could not be read."))
 
@@ -614,7 +614,7 @@ def _run_study_command(args: argparse.Namespace) -> int:
 
     failed = sum(1 for r in study.results if r.status is StudyStatus.FAILED)
     if not study.ok and not failed:   # nothing to analyse: a report, but not a success
-        _err(console_text(study.error or "Nothing could be analysed."))
+        _err(console_text(study.error or t("cli.nothing", lang)))
         return EXIT_PARTIAL
     if failed:
         _err(t("cli.failed", lang, failed=failed, total=len(study.results)))

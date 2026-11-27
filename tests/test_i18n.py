@@ -341,6 +341,8 @@ TURKISH_ORDER = {
     # "ilk {first} ölçüm içindeki {k} ölçümden ... {n} ölçümün tümüne"
     "analysis.warn.limits_baseline.reading": ("first", "k", "n"),
     "analysis.warn.limits_baseline.subgroup": ("first", "k", "n"),
+    # "Toplam {total} karakteristikten {failed} tanesi analiz edilemedi"
+    "cli.failed": ("total", "failed"),
 }
 
 

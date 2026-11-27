@@ -847,3 +847,23 @@ class TestSampleReport:
             assert status in first
         text = _cut_kept_english(re.sub(r"\s+", " ", " ".join(pages)))
         assert _residue(text) == []
+
+
+class TestMainBranchTexts:
+    """Texts the main branch's review wave added, in Turkish (rebase onto ccd6862)."""
+
+    def test_small_sample_note_in_the_turkish_summary(self) -> None:
+        frame = pd.DataFrame({"kısa": list(np.round(np.random.RandomState(2).normal(10, 0.3, 12), 4))})
+        specs = (CharacteristicSpec("kısa", lsl=9.0, usl=11.0, subgroup_size=1),)
+        en = run_study(frame, specs, StudyOptions())
+        tr = run_study(frame, specs, StudyOptions(lang="tr"))
+        assert summary_rows(en)[0]["note"] == t("pdf.study.small_sample", "en", n=12)
+        assert summary_table(tr, "tr")[1][0][11] == t("pdf.study.small_sample", "tr", n=12)
+        assert summary_table(en, "en")[1][0][11] == summary_rows(en)[0]["note"]
+
+    def test_console_count_of_warnings_not_shown(self, capsys) -> None:
+        from app import cli
+
+        cli._print_warnings([f"w{i}" for i in range(cli.MAX_CONSOLE_WARNINGS + 3)], "tr")
+        err = capsys.readouterr().err.splitlines()
+        assert err[-1] == "warning: " + t("cli.more_warnings", "tr", more=3)

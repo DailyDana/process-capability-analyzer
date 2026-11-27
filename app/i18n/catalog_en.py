@@ -869,6 +869,11 @@ CATALOG: dict[str, str] = {
     "cli.progress.many": "Analysing {k} characteristics and writing the report…",
     "cli.report": "Report:  {path}",
     "cli.summary": "Summary: {path}",
+    "cli.more_warnings": "… and {more} more; see the report.",
+    "cli.more_warnings.partly": (
+        "… and {more} more not shown here; {not_in_report} of them are not in the report either."
+    ),
+    "cli.nothing": "Nothing could be analysed.",
     "cli.failed": (
         "{failed} of {total} characteristic(s) could not be analysed; "
         "the report lists the reasons."

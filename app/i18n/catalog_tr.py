@@ -812,6 +812,12 @@ CATALOG: dict[str, str] = {
     "cli.progress.many": "{k} karakteristik analiz ediliyor ve rapor yazılıyor…",
     "cli.report": "Rapor: {path}",
     "cli.summary": "Özet:  {path}",
+    "cli.more_warnings": "… ve {more} uyarı daha; hepsi raporda.",
+    "cli.more_warnings.partly": (
+        "… ve burada gösterilmeyen {more} uyarı daha; bunların {not_in_report} tanesi "
+        "raporda da yok."
+    ),
+    "cli.nothing": "Hiçbir şey analiz edilemedi.",
     "cli.failed": (
         "Toplam {total} karakteristikten {failed} tanesi analiz edilemedi; nedenler "
         "raporda listeleniyor."
