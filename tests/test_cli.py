@@ -854,3 +854,88 @@ class TestConsolePaths:
         assert cli.console_path("a" + chr(0xD800) + "b") == "a" + chr(0xFFFD) + "b"
         assert cli.console_path("a" + chr(10) + "b" + chr(0x200B)) == "a[U+000A]b[U+200B]"
         assert len(cli.console_path("x" * 5000)) < 1100
+
+
+# ---------------------------------------------------------------------------
+# Last wave: Ctrl+C while loading, warnings before a loader crash, messages
+# ---------------------------------------------------------------------------
+_STOP_ON_IMPORT = """
+import sys
+class _Stop:
+    def find_spec(self, name, path=None, target=None):
+        if name == {target!r}:
+            raise KeyboardInterrupt
+        return None
+sys.meta_path.insert(0, _Stop())
+"""
+
+#: ``python -m app study ...`` (runpy, as the interpreter does it).
+_AS_MODULE = "import runpy; sys.argv = ['app', 'study', 'x.xlsx']; " \
+             "runpy.run_module('app', run_name='__main__', alter_sys=True)"
+#: What the ``spc-analyzer`` console script runs.
+_AS_SCRIPT = "sys.argv = ['spc-analyzer', 'study', 'x.xlsx']; from app.cli import main; " \
+             "sys.exit(main())"
+
+
+class TestLastWave:
+    @pytest.mark.parametrize("target, entry", [
+        ("app.cli", _AS_MODULE),                    # the import in app/__main__.py
+        ("app.services.study", _AS_MODULE),         # a library loading inside app.cli
+        ("app.services.study", _AS_SCRIPT),
+        ("reportlab.platypus", _AS_SCRIPT),
+    ])
+    def test_ctrl_c_while_loading_is_one_line_and_130(self, tmp_path, target, entry):
+        import os
+        import subprocess
+
+        root = Path(__file__).resolve().parent.parent
+        code = _STOP_ON_IMPORT.format(target=target) + entry
+        result = subprocess.run(
+            [sys.executable, "-c", code], cwd=str(tmp_path), capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=300,
+            env={**os.environ, "MPLBACKEND": "Agg", "PYTHONPATH": str(root)},
+        )
+        assert result.returncode == 130, result.stderr
+        assert result.stderr.strip() == "Interrupted.", result.stderr
+        assert result.stdout == ""
+
+    def test_warnings_before_a_loader_crash_are_printed_first(self, tmp_path, capsys,
+                                                               monkeypatch):
+        book = _workbook(tmp_path / "w.xlsx", {"Boy": DATA["Boy"]}, [SPEC_ROWS[1]])
+
+        def crash(*args, **kwargs):
+            warnings.warn("Unknown extension is not supported", UserWarning)
+            raise RuntimeError("reader broke")
+
+        monkeypatch.setattr(cli, "load_study", crash)
+        code, _, err = _run(capsys, ["study", book, "--quiet"])
+        assert code == EXIT_USAGE
+        assert err.strip().splitlines() == [
+            "note: UserWarning: Unknown extension is not supported",
+            "error: unexpected RuntimeError: reader broke",
+        ]
+
+    def test_loader_message_is_cleaned_as_console_text(self, tmp_path, capsys, monkeypatch):
+        from app.services.study_loader import StudyInput
+
+        book = _workbook(tmp_path / "m.xlsx", {"Boy": DATA["Boy"]}, [SPEC_ROWS[1]])
+        bad = StudyInput(ok=False, error="Specs header \x1b[31mred\tcell \u5f84")
+        monkeypatch.setattr(cli, "load_study", lambda *a, **k: bad)
+        code, _, err = _run(capsys, ["study", book])
+        assert code == EXIT_USAGE
+        # console_text: tab as " ⇥ ", a letter without a glyph in the report font as a code
+        assert err.strip().splitlines() == ["error: Specs header [U+001B][31mred ⇥ cell [U+5F84]"]
+
+    @pytest.mark.parametrize("exc", [MemoryError(), RuntimeError("   "), KeyError()])
+    def test_exception_without_a_message_names_its_type(self, tmp_path, capsys, monkeypatch,
+                                                        exc):
+        book = _workbook(tmp_path / "e.xlsx", {"Boy": DATA["Boy"]}, [SPEC_ROWS[1]])
+
+        def boom(*args, **kwargs):
+            raise exc
+
+        monkeypatch.setattr(cli, "run_study", boom)
+        code, _, err = _run(capsys, ["study", book, "--quiet"])
+        assert code == EXIT_USAGE
+        assert err.strip().splitlines() == [
+            f"error: unexpected {type(exc).__name__} (no details given)."]

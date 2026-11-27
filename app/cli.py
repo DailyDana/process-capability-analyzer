@@ -17,7 +17,8 @@ Exit codes:
   read, no specification table, an output that cannot be written, or an
   unexpected internal error. If the summary cannot be written after the
   report was, the message says where the report is.
-* :data:`EXIT_INTERRUPTED` (130): stopped with Ctrl+C (one line, no traceback).
+* :data:`EXIT_INTERRUPTED` (130): stopped with Ctrl+C (one line, no traceback),
+  also while the libraries are still loading.
 
 Nothing is half written: outputs go to a temporary file first and replace the
 target only when complete.
@@ -38,30 +39,41 @@ report and the summary to the same file.
 
 from __future__ import annotations
 
-import argparse
-import csv
-import io
-import numbers
-import os
-import re
 import sys
-import tempfile
-import unicodedata
-import warnings
-from pathlib import Path
-from typing import Callable, Optional, Sequence, TextIO
 
-from app.reporting.pdf_report import clean_text, clip_text
-from app.reporting.study_pdf import (
-    SUMMARY_KEYS,
-    StudyMeta,
-    build_study_pdf_bytes,
-    summary_rows,
-    summary_table,
-)
-from app.services.study import StudyOptions, StudyStatus, run_study
-from app.services.study_loader import MAX_FILE_BYTES, load_study
-from app.spc.rules import RuleSet
+# Loading the libraries (pandas, matplotlib, ReportLab) takes a few seconds; Ctrl+C
+# then is answered like Ctrl+C later: one line and exit code 130, no traceback.
+try:
+    import argparse
+    import csv
+    import io
+    import numbers
+    import os
+    import re
+    import tempfile
+    import unicodedata
+    import warnings
+    from pathlib import Path
+    from typing import Callable, Optional, Sequence, TextIO
+
+    from app.reporting.pdf_report import clean_text, clip_text
+    from app.reporting.study_pdf import (
+        SUMMARY_KEYS,
+        StudyMeta,
+        build_study_pdf_bytes,
+        summary_rows,
+        summary_table,
+    )
+    from app.services.study import StudyOptions, StudyStatus, run_study
+    from app.services.study_loader import MAX_FILE_BYTES, load_study
+    from app.spc.rules import RuleSet
+except KeyboardInterrupt:
+    try:
+        sys.stderr.write("Interrupted.\n")
+        sys.stderr.flush()
+    except (OSError, ValueError):
+        pass
+    raise SystemExit(130) from None  # EXIT_INTERRUPTED (defined below)
 
 __all__ = [
     "EXIT_OK",
@@ -493,18 +505,22 @@ def _run_study_command(args: argparse.Namespace) -> int:
         if _same_file(summary_path, out_path):
             raise CliError("The report and the summary cannot be the same file.")
 
+    # Warnings from reading the customer's file are shown even with --quiet,
+    # like the loader's own warnings; also when the loader fails, before the error.
     with warnings.catch_warnings(record=True) as caught_loading:
         warnings.simplefilter("always")
-        study_input = load_study(
-            data,
-            data_path.name,
-            sheet=args.sheet,
-            specs_data=specs_data,
-            specs_filename=specs_path.name if specs_path else "",
-            specs_sheet=args.specs_sheet,
-        )
-    # Warnings from reading the customer's file are shown even with --quiet,
-    # like the loader's own warnings.
+        try:
+            study_input = load_study(
+                data,
+                data_path.name,
+                sheet=args.sheet,
+                specs_data=specs_data,
+                specs_filename=specs_path.name if specs_path else "",
+                specs_sheet=args.specs_sheet,
+            )
+        except Exception:
+            _report_caught(caught_loading, quiet=False)
+            raise
     _report_caught(caught_loading, quiet=False)
     _print_warnings(list(study_input.warnings))
     if not study_input.ok or study_input.frame is None:
@@ -599,8 +615,16 @@ def _main(argv: Optional[Sequence[str]]) -> int:
         _err(f"error: {console_path(exc)}")
         return EXIT_USAGE
     except Exception as exc:  # noqa: BLE001 - last guard: one line, no traceback
-        _err(f"error: unexpected {type(exc).__name__}: {console_text(exc)}")
+        _err(_unexpected(exc))
         return EXIT_USAGE
+
+
+def _unexpected(exc: BaseException) -> str:
+    """The one-line message for an unexpected error; names the type when there is no message."""
+    text = console_text(exc)
+    if not text.strip():
+        return f"error: unexpected {type(exc).__name__} (no details given)."
+    return f"error: unexpected {type(exc).__name__}: {text}"
 
 
 if __name__ == "__main__":  # pragma: no cover
