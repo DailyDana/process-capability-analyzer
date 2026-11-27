@@ -160,7 +160,8 @@ def _status(result: "CharacteristicResult") -> str:
 
 
 def _name(result: "CharacteristicResult") -> str:
-    return str(result.spec.name).strip()
+    name = result.spec.name
+    return "" if name is None else str(name).strip()
 
 
 def _shown_name(name: str) -> str:
@@ -423,7 +424,15 @@ def _summary_flowable(study: "StudyOutcome") -> list:
 # Sections
 # ---------------------------------------------------------------------------
 def _title(meta: StudyMeta) -> str:
-    return DEFAULT_TITLE if meta.title is None else str(meta.title)
+    """The title, or :data:`DEFAULT_TITLE` when it is None or nothing is left of it once cleaned."""
+    if meta.title is None or not clean_text(meta.title).strip():
+        return DEFAULT_TITLE
+    return str(meta.title)
+
+
+def _given(value: object) -> bool:
+    """Whether a cover field has something to show (not None, not blank once cleaned)."""
+    return value is not None and bool(clean_text(value).strip())
 
 
 def _bullets(story: list, items: Sequence[str], limit: int, what: str) -> None:
@@ -454,7 +463,7 @@ def _cover(story: list, study: "StudyOutcome", meta: StudyMeta, n_warnings: int)
             ("Prepared by", meta.prepared_by),
             ("Report generated", timestamp),
             ("Source file", study.source_name or None),
-        ) if value is not None
+        ) if _given(value)
     ]
     rows.append(("Characteristics", len(study.results)))
     counts = {value: 0 for value in STATUS_LABELS}

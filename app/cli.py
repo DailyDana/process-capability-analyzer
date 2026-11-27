@@ -167,7 +167,7 @@ def csv_cell(value: object) -> str:
     line at ``;``, so the middle of one cell can become a cell of its own):
 
     * line breaks, tabs and other control characters become one blank (so a
-      cell never splits a row);
+      cell never splits a row), a lone surrogate U+FFFD;
     * a formula character (``=``, ``+``, ``-``, ``@`` or a full-width form
       such as ``＝``) gets a ``'`` in front of it when it starts the cell
       (after blanks, double quotes and invisible characters) or follows a
@@ -205,10 +205,13 @@ def _is_formula_char(ch: str) -> bool:
 
 
 def _neutralise(text: str) -> str:
-    # Runs of control characters (CR, LF, tab, U+2028 ...) become one blank.
+    # Runs of control characters (CR, LF, tab, U+2028 ...) become one blank; a lone
+    # surrogate, which UTF-8 cannot encode, becomes U+FFFD.
     flat: list[str] = []
     for ch in text:
-        if _is_control(ch):
+        if 0xD800 <= ord(ch) <= 0xDFFF:
+            flat.append("\ufffd")
+        elif _is_control(ch):
             if not flat or flat[-1] != " ":
                 flat.append(" ")
         else:
@@ -265,6 +268,14 @@ def _same_file(a: Path, b: Path) -> bool:
 
 def _check_output(path: Path, what: str, inputs: Sequence[Path]) -> Path:
     """The output path, checked before any work is done."""
+    try:
+        return _check_output_path(path, what, inputs)
+    except (OSError, ValueError) as exc:   # a NUL byte, a name the system refuses
+        raise CliError(f"The {what} path '{console_path(path)}' cannot be used: "
+                       f"{console_text(getattr(exc, 'strerror', None) or exc)}.") from None
+
+
+def _check_output_path(path: Path, what: str, inputs: Sequence[Path]) -> Path:
     if any(_same_file(path, source) for source in inputs):
         raise CliError(f"The {what} path '{console_path(path)}' is one of the input files; "
                        "refusing to write over it.")
@@ -289,9 +300,9 @@ def _read_input(path: Path, what: str) -> bytes:
                            f"{MAX_FILE_BYTES // (1024 * 1024)} MB.")
         with path.open("rb") as handle:
             data = handle.read(MAX_FILE_BYTES + 1)
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         raise CliError(f"The {what} '{shown}' could not be read: "
-                       f"{console_text(exc.strerror or exc)}.") from None
+                       f"{console_text(getattr(exc, 'strerror', None) or exc)}.") from None
     if len(data) > MAX_FILE_BYTES:
         raise CliError(f"The {what} '{shown}' is larger than "
                        f"{MAX_FILE_BYTES // (1024 * 1024)} MB.")
@@ -307,7 +318,12 @@ def _write_atomic(path: Path, write: Callable[[io.BufferedWriter], None], what: 
         raise CliError(f"The {what} '{console_path(path)}' could not be written: "
                        f"{console_text(exc.strerror or exc)}.") from None
     try:
-        with os.fdopen(fd, "wb") as handle:
+        try:
+            handle = os.fdopen(fd, "wb")
+        except BaseException:
+            os.close(fd)   # not owned by a file object yet
+            raise
+        with handle:
             write(handle)
         os.replace(temp_name, str(target))
     except OSError as exc:
@@ -501,17 +517,25 @@ def build_parser() -> argparse.ArgumentParser:
 # The study command
 # ---------------------------------------------------------------------------
 def _run_study_command(args: argparse.Namespace) -> int:
+    for flag, value in (("--specs", args.specs), ("--out", args.out), ("--summary", args.summary),
+                        ("DATA", args.data)):
+        if value is not None and not str(value).strip():
+            raise CliError(f"{flag} was given an empty file name.")
     data_path = Path(args.data)
-    specs_path = Path(args.specs) if args.specs else None
+    specs_path = Path(args.specs) if args.specs is not None else None
     inputs = [p for p in (data_path, specs_path) if p is not None]
 
     data = _read_input(data_path, "data file")
     specs_data = _read_input(specs_path, "specification file") if specs_path else None
 
-    out_path = Path(args.out) if args.out else default_report_path(data_path)
+    try:
+        out_path = Path(args.out) if args.out is not None else default_report_path(data_path)
+    except (OSError, ValueError) as exc:
+        raise CliError(f"No report path could be made from '{console_path(data_path)}': "
+                       f"{console_text(getattr(exc, 'strerror', None) or exc)}.") from None
     _check_output(out_path, "report", inputs)
     summary_path: Optional[Path] = None
-    if args.summary:
+    if args.summary is not None:
         summary_path = _check_output(Path(args.summary), "summary", inputs)
         if _same_file(summary_path, out_path):
             raise CliError("The report and the summary cannot be the same file.")
@@ -556,9 +580,11 @@ def _run_study_command(args: argparse.Namespace) -> int:
                                     warnings=study_input.warnings)
     _report_caught(caught, args.quiet)
 
+    # The summary bytes are made before anything is written, so a problem there
+    # never leaves a report without its summary.
+    csv_bytes = _summary_csv(study) if summary_path is not None else b""
     _write_atomic(out_path, lambda handle: handle.write(pdf), "report")
     if summary_path is not None:
-        csv_bytes = _summary_csv(study)
         try:
             _write_atomic(summary_path, lambda handle: handle.write(csv_bytes), "summary")
         except CliError as exc:
@@ -575,6 +601,9 @@ def _run_study_command(args: argparse.Namespace) -> int:
             _out(f"Summary: {console_path(summary_path.resolve())}")
 
     failed = sum(1 for r in study.results if r.status is StudyStatus.FAILED)
+    if not study.ok and not failed:   # nothing to analyse: a report, but not a success
+        _err(console_text(study.error or "Nothing could be analysed."))
+        return EXIT_PARTIAL
     if failed:
         _err(f"{failed} of {len(study.results)} characteristic(s) could not be analysed; "
              "the report lists the reasons.")

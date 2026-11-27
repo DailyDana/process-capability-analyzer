@@ -516,3 +516,97 @@ class TestSheetNames:
                       "Spesifikasyon İstatistik": [["characteristic", "lsl", "usl", "n"], ["A", 9.9, 10.1, 1]]})
         si = load_study(data, "d.xlsx", specs_sheet="spesifikasyon istatistik")
         assert si.ok, si.error
+
+
+# ---------------------------------------------------------------------------
+# Second review, command line and PDF (H1-H8)
+# ---------------------------------------------------------------------------
+import pypdf  # noqa: E402
+
+from app import cli  # noqa: E402
+from app.reporting.study_pdf import StudyMeta, build_study_pdf_bytes  # noqa: E402
+from app.services.study import StudyOutcome  # noqa: E402
+
+
+def _book(path, unit="mm"):
+    path.write_bytes(_xlsx({"Data": [["A"]] + [[float(v)] for v in _VALUES],
+                            "Specs": [["characteristic", "lsl", "usl", "unit", "n"],
+                                      ["A", 9.9, 10.1, unit, 1]]}))
+    return path
+
+
+def _main(capsys, argv):
+    code = cli.main([str(a) for a in argv])
+    return code, capsys.readouterr().err
+
+
+class TestCommandLineEdges:
+    def test_study_without_results_is_not_a_success(self, tmp_path, capsys, monkeypatch):
+        monkeypatch.setattr(cli, "run_study", lambda *a, **k: StudyOutcome(
+            ok=False, error="No characteristics were specified, so there is nothing to analyse."))
+        code, err = _main(capsys, ["study", _book(tmp_path / "a.xlsx"), "--out", tmp_path / "r.pdf"])
+        assert code == cli.EXIT_PARTIAL
+        assert "nothing to analyse" in err
+
+    @pytest.mark.parametrize("flag", ["--out", "--summary", "--specs"])
+    def test_empty_path_options_are_an_error(self, tmp_path, capsys, flag):
+        argv = ["study", _book(tmp_path / "a.xlsx"), flag, ""]
+        if flag != "--out":
+            argv += ["--out", tmp_path / "r.pdf"]
+        code, err = _main(capsys, argv)
+        assert code == cli.EXIT_USAGE
+        assert flag in err and "empty" in err
+        assert not (tmp_path / "a_study.pdf").exists() and not (tmp_path / "r.pdf").exists()
+
+    def test_nul_in_the_report_path_is_a_plain_error(self, tmp_path, capsys):
+        code, err = _main(capsys, ["study", _book(tmp_path / "a.xlsx"), "--out", str(tmp_path) + "/a\x00b.pdf"])
+        assert code == cli.EXIT_USAGE
+        assert "unexpected" not in err and "[U+0000]" in err
+
+    def test_wildcard_in_the_report_path_is_a_plain_error(self, tmp_path, capsys):
+        code, err = _main(capsys, ["study", _book(tmp_path / "a.xlsx"), "--out", tmp_path / "rapor*.pdf"])
+        assert code == cli.EXIT_USAGE and "unexpected" not in err
+
+    def test_surrogate_in_a_summary_cell_is_replaced(self):
+        assert cli.csv_cell("m\ud800m") == "m�m"
+
+    def test_summary_bytes_are_made_before_the_report_is_written(self, tmp_path, capsys, monkeypatch):
+        def broken(study):
+            raise UnicodeEncodeError("utf-8", "x", 0, 1, "surrogates not allowed")
+        monkeypatch.setattr(cli, "_summary_csv", broken)
+        code, err = _main(capsys, ["study", _book(tmp_path / "a.xlsx"), "--out", tmp_path / "r.pdf",
+                                   "--summary", tmp_path / "s.csv"])
+        assert not (tmp_path / "r.pdf").exists()   # nothing half done
+
+    def test_fd_is_closed_when_the_handle_cannot_be_opened(self, tmp_path, monkeypatch):
+        import os
+        closed = []
+        real_close = os.close
+        monkeypatch.setattr(cli.os, "fdopen", lambda fd, mode: (_ for _ in ()).throw(OSError(5, "boom")))
+        monkeypatch.setattr(cli.os, "close", lambda fd: (closed.append(fd), real_close(fd)))
+        with pytest.raises(cli.CliError):
+            cli._write_atomic(tmp_path / "x.pdf", lambda h: h.write(b"x"), "report")
+        assert len(closed) == 1
+        assert list(tmp_path.iterdir()) == []
+
+
+class TestCoverAndNames:
+    def _first_page(self, meta, specs=None):
+        frame = pd.DataFrame({"A": _VALUES})
+        study = run_study(frame, specs or [CharacteristicSpec("A", lsl=9.9, usl=10.1)])
+        pdf = build_study_pdf_bytes(study, meta)
+        return pypdf.PdfReader(io.BytesIO(pdf)).pages[0].extract_text()
+
+    @pytest.mark.parametrize("title", ["", "   ", "­"])
+    def test_empty_title_falls_back_to_the_default(self, title):
+        assert self._first_page(StudyMeta(title=title)).startswith("Process Capability Study")
+
+    def test_empty_cover_fields_are_left_out(self):
+        text = self._first_page(StudyMeta(part_id="", customer="  ", prepared_by="Ali"))
+        assert "Part ID" not in text and "Customer" not in text and "Prepared by" in text
+
+    def test_name_none_is_unnamed(self):
+        frame = pd.DataFrame({"A": _VALUES})
+        study = run_study(frame, [CharacteristicSpec(None, lsl=9.9, usl=10.1)])
+        assert summary_table(study)[1][0][1] == "(unnamed)"
+        assert summary_rows(study)[0]["name"] == ""
