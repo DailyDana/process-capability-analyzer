@@ -125,3 +125,76 @@ class TestUnitRow:
         result = run_study(study_input.frame, study_input.specs).results[0]
         assert result.outcome.capability.capability.cp == pytest.approx(
             _cp_of_true_subgroups(_shifted_subgroups()), rel=1e-9)
+
+
+# ---------------------------------------------------------------------------
+# F2: a unit in a tolerance header
+# ---------------------------------------------------------------------------
+def _tol_study(spec_header: str, spec_row: str, data_header: str = "Çap", unit_row: str = ""):
+    vals = np.random.RandomState(4).normal(25.0, 0.004, 50)
+    data = data_header + "\n" + (unit_row + "\n" if unit_row else "") + "".join(
+        f"{v:.4f}\n" for v in vals)
+    study_input = load_study(data.encode(), "d.csv", specs_data=(spec_header + "\n" + spec_row
+                                                                  + "\n").encode(),
+                             specs_filename="s.csv")
+    assert study_input.ok, study_input.error
+    return study_input, run_study(study_input.frame, study_input.specs).results[0]
+
+
+class TestToleranceUnit:
+    def test_micrometre_tolerance_is_converted_to_the_unit_of_the_characteristic(self):
+        si, r = _tol_study("characteristic;nominal;Tolerans (µm);Birim;n", "Çap;25;12;mm;1")
+        assert (r.spec.lsl, r.spec.usl) == (pytest.approx(24.988), pytest.approx(25.012))
+        converted = [w for w in si.warnings if "converted" in w]
+        assert len(converted) == 1 and "12 µm" in converted[0] and "0.012 mm" in converted[0]
+        assert r.status is not StudyStatus.CAPABLE   # Cpk is about 1, not 854
+
+    def test_um_spelling(self):
+        _, r = _tol_study("characteristic;nominal;Tol (um);unit;n", "Çap;25;12;mm;1")
+        assert (r.spec.lsl, r.spec.usl) == (pytest.approx(24.988), pytest.approx(25.012))
+
+    def test_same_unit_is_unchanged_and_quiet(self):
+        si, r = _tol_study("characteristic;nominal;± (mm);unit;n", "Çap;25;0,012;mm;1")
+        assert (r.spec.lsl, r.spec.usl) == (pytest.approx(24.988), pytest.approx(25.012))
+        assert si.warnings == ()
+
+    def test_no_unit_for_the_characteristic_is_not_analysed(self):
+        si, r = _tol_study("characteristic;nominal;Tolerans (µm);n", "Çap;25;12;1")
+        assert r.status is StudyStatus.FAILED
+        assert "µm" in r.outcome.error and "unit" in r.outcome.error
+        assert r.spec.lsl is None and r.spec.usl is None
+
+    def test_unknown_conversion_is_not_analysed(self):
+        _, r = _tol_study("characteristic;nominal;Tolerance (in);unit;n", "Çap;25;0,0005;mm;1")
+        assert r.status is StudyStatus.FAILED
+        assert "'in'" in r.outcome.error and "'mm'" in r.outcome.error
+
+    def test_separate_plus_and_minus_columns_in_different_units(self):
+        si, r = _tol_study("characteristic;nominal;Üst Tolerans (µm);Alt Tolerans (mm);unit;n",
+                           "Çap;25;12;-0,01;mm;1")
+        assert (r.spec.lsl, r.spec.usl) == (pytest.approx(24.99), pytest.approx(25.012))
+        assert len([w for w in si.warnings if "converted" in w]) == 1
+
+    def test_unit_row_of_the_data_gives_the_unit(self):
+        _, r = _tol_study("characteristic;nominal;Tolerans (µm);n", "Çap;25;12;1", unit_row="mm")
+        assert r.spec.unit == "mm"
+        assert (r.spec.lsl, r.spec.usl) == (pytest.approx(24.988), pytest.approx(25.012))
+
+    @pytest.mark.parametrize("header", ["Tol (%)", "Tolerans (‰)", "Tolerance (ppm)"])
+    def test_relative_tolerance_is_not_read_as_a_deviation(self, header):
+        _, r = _tol_study(f"characteristic;nominal;{header};unit;n", "Çap;25;1;mm;1")
+        assert r.status is StudyStatus.FAILED
+        assert "relative" in r.outcome.error
+
+    def test_relative_tolerance_also_with_a_percent_unit(self):
+        _, r = _tol_study("characteristic;nominal;Tol (%);unit;n", "Çap;25;1;%;1")
+        assert r.status is StudyStatus.FAILED
+
+    def test_nominal_header_unit_is_the_unit_when_the_unit_column_is_empty(self):
+        _, r = _tol_study("characteristic;Nominal (mm);Tolerans (µm);n", "Çap;25;12;1")
+        assert (r.spec.lsl, r.spec.usl) == (pytest.approx(24.988), pytest.approx(25.012))
+
+    def test_nominal_in_another_unit_than_the_characteristic(self):
+        si, r = _tol_study("characteristic;Nominal (µm);Tol (µm);unit;n", "Çap;25000;12;mm;1")
+        assert (r.spec.lsl, r.spec.usl) == (pytest.approx(24.988), pytest.approx(25.012))
+        assert r.spec.nominal == pytest.approx(25.0)

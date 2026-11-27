@@ -56,6 +56,13 @@ def _csv(text: str, encoding: str = "utf-8") -> bytes:
     return text.encode(encoding)
 
 
+def _header_units(headers: str) -> str:
+    """The unit of the first tolerance header that has one, for the unit column (decision F2:
+    a tolerance header with a unit needs the characteristic's unit to compare it with)."""
+    units = [study_loader._header_unit(h) for h in headers.split(";")]
+    return next((u for u in units if u is not None), "")
+
+
 # ---------------------------------------------------------------------------
 # Excel workbooks
 # ---------------------------------------------------------------------------
@@ -1281,7 +1288,7 @@ class TestHyphenInToleranceHeaders:
     def _limits(self, header_row: str, values_row: str):
         study = load_study(
             self.DATA, "d.csv",
-            specs_data=_csv(f"characteristic;nominal;{header_row};n\nD;10;{values_row};1\n"),
+            specs_data=_csv(f"characteristic;nominal;{header_row};n;unit\nD;10;{values_row};1;{_header_units(header_row)}\n"),
             specs_filename="s.csv",
         )
         assert study.ok, study.error
@@ -1607,7 +1614,7 @@ class TestToleranceHeaderRuleEndToEnd:
     def _study(self, headers: str, values: str):
         study = load_study(
             self.DATA, "d.csv",
-            specs_data=_csv(f"characteristic;nominal;{headers};n\nD;10;{values};1\n"),
+            specs_data=_csv(f"characteristic;nominal;{headers};n;unit\nD;10;{values};1;{_header_units(headers)}\n"),
             specs_filename="s.csv",
         )
         assert study.ok, study.error
@@ -1684,7 +1691,7 @@ class TestRoundFiveEndToEnd:
     def _study(self, headers: str, values: str):
         study = load_study(
             self.DATA, "d.csv",
-            specs_data=_csv(f"characteristic;nominal;{headers};n\nD;10;{values};1\n"),
+            specs_data=_csv(f"characteristic;nominal;{headers};n;unit\nD;10;{values};1;{_header_units(headers)}\n"),
             specs_filename="s.csv",
         )
         assert study.ok, study.error
@@ -1777,7 +1784,7 @@ class TestClosingPatchEndToEnd:
     def _study(self, headers: str, values: str):
         study = load_study(
             self.DATA, "d.csv",
-            specs_data=_csv(f"characteristic;nominal;{headers};n\nD;10;{values};1\n"),
+            specs_data=_csv(f"characteristic;nominal;{headers};n;unit\nD;10;{values};1;{_header_units(headers)}\n"),
             specs_filename="s.csv",
         )
         assert study.ok, study.error

@@ -991,6 +991,39 @@ def _classify_header(raw: Any) -> HeaderMatch:
     return HeaderMatch(side, conflict=(plus or minus) and by_signs != side)
 
 
+#: Words in a header bracket that are not a unit: side words and fillers (``(+ only)``, ``(+ve)``).
+_NOT_UNIT_WORDS = frozenset(_fold(w) for w in _UPPER_WORDS + _LOWER_WORDS + (
+    "only", "ve", "sadece", "yalnız",
+))
+_UNIT_EDGE = "".join(_HEADER_PLUS | _HEADER_MINUS) + "±/,;: \t"
+#: Units that make a tolerance relative to the nominal, not a deviation in the
+#: characteristic's unit (G1): never converted, never read as a deviation.
+_RELATIVE_UNITS = frozenset(("%", "‰", "ppm", "pct", "percent", "yüzde"))
+
+
+def _header_unit(raw: Any) -> Optional[str]:
+    """The unit a specification header gives in a bracket (``Tolerans (µm)`` -> ``µm``), or None.
+
+    Signs, side words and fillers in a bracket are not a unit (``Tol (+/-)``,
+    ``Tolerance (Upper)``, ``Tol (+ only)``); a bracket left without a letter
+    or a ``%``-like sign (``Tol (+0.1)``) holds no unit. With several, the last.
+    """
+    text = unicodedata.normalize("NFC", str(raw))
+    if len(text.strip()) > MAX_HEADER_LENGTH:
+        return None
+    found: Optional[str] = None
+    for content in _BRACKET_GROUP.findall(text):
+        kept = _WORD.sub(lambda m: "" if _fold(m.group()) in _NOT_UNIT_WORDS else m.group(), content)
+        kept = " ".join(kept.strip(_UNIT_EDGE).split())
+        if any(ch.isalpha() or ch in "%‰°" for ch in kept):
+            found = kept
+    return found
+
+
+def _is_relative_unit(unit: str) -> bool:
+    return _unit_key(unit).casefold() in _RELATIVE_UNITS
+
+
 def _map_header(raw: Any) -> Optional[str]:
     """Which specification column a header is, or None (see ``_classify_header``)."""
     return _classify_header(raw).key
@@ -1041,6 +1074,67 @@ def _comma_in_spec_message(key: str, text: str) -> str:
     )
 
 
+def _convert_header_units(
+    values: dict[str, Optional[float]],
+    unit: Optional[str],
+    header_units: dict[str, tuple[str, str]],
+    number: int,
+    problems: list[str],
+    notes: list[str],
+) -> tuple[dict[str, Optional[float]], Optional[str]]:
+    """Nominal and tolerances of one row in the unit of the characteristic (decision F2).
+
+    A header unit is never dropped silently. The same unit as the
+    characteristic: unchanged. Both metric length units (µm, mm, cm, m): the
+    value is converted, with a note giving both values. A relative unit (``%``,
+    ``‰``, ``ppm``) on a tolerance, a characteristic without a unit, or units
+    with no conversion between them: the value is not used and the row gets a
+    problem, so the characteristic is not analysed. With no unit of its own the
+    characteristic takes the unit of the nominal's header (``Nominal (mm)``).
+    Returns the values and the characteristic's unit.
+    """
+    if unit is None and "nominal" in header_units:
+        unit = header_units["nominal"][0]
+    out = dict(values)
+    for key in ("nominal",) + _TOLERANCE_KEYS:
+        value = values.get(key)
+        if value is None or key not in header_units:
+            continue
+        header_unit, label = header_units[key]
+        if key != "nominal" and _is_relative_unit(header_unit):
+            problems.append(
+                f"Column '{label}' gives the tolerance in '{header_unit}', relative to the "
+                "nominal, not as a deviation in the unit of the characteristic; the limits were "
+                "not derived. Give the tolerance in the unit of the characteristic."
+            )
+        elif unit is None:
+            problems.append(
+                f"Column '{label}' gives the {key} in '{header_unit}', but the characteristic has "
+                "no unit, so it cannot be told whether the value needs converting; the limits "
+                "were not derived. Fill in the unit column."
+            )
+        elif _same_unit(header_unit, unit):
+            continue
+        else:
+            size, target = _length_um(header_unit), _length_um(unit)
+            if size is None or target is None:
+                problems.append(
+                    f"Column '{label}' gives the {key} in '{header_unit}' and the characteristic "
+                    f"is in '{unit}'; there is no conversion between them, so the limits were "
+                    "not derived."
+                )
+            else:
+                converted = value * size / target
+                notes.append(
+                    f"Row {number}: {key} {value:g} {header_unit} (column '{label}') was converted "
+                    f"to {converted:g} {unit}, the unit of the characteristic."
+                )
+                out[key] = converted
+                continue
+        out[key] = None
+    return out, unit
+
+
 def parse_specs(
     frame: pd.DataFrame,
     *,
@@ -1077,6 +1171,7 @@ def parse_specs(
     warnings: list[str] = []
     columns: dict[str, int] = {}
     dash_columns: dict[int, str] = {}
+    header_units: dict[str, tuple[str, str]] = {}   # key -> (unit in its header, header)
     for position, raw in enumerate(frame.columns):
         match = _classify_header(raw)
         key = match.key
@@ -1107,6 +1202,10 @@ def parse_specs(
             )
         else:
             columns[key] = position
+            if key in _TOLERANCE_KEYS or key == "nominal":
+                header_unit = _header_unit(raw)
+                if header_unit is not None:
+                    header_units[key] = (header_unit, label)
     if columns.get("tol_minus") in dash_columns and "tol_plus" not in columns:
         label = dash_columns[columns["tol_minus"]]
         warnings.append(
@@ -1164,6 +1263,13 @@ def parse_specs(
 
         lsl, usl, nominal = limit("lsl"), limit("usl"), limit("nominal")
         tol, tol_plus, tol_minus = limit("tol"), limit("tol_plus"), limit("tol_minus")
+        if header_units:
+            converted, unit = _convert_header_units(
+                {"nominal": nominal, "tol": tol, "tol_plus": tol_plus, "tol_minus": tol_minus},
+                unit, header_units, number, problems, row_warnings,
+            )
+            nominal, tol = converted["nominal"], converted["tol"]
+            tol_plus, tol_minus = converted["tol_plus"], converted["tol_minus"]
 
         derived_usl = derived_lsl = None
         if nominal is not None:
