@@ -99,6 +99,37 @@ def _residue(text: str) -> list[str]:
     return sorted({m.group(0) for m in RESIDUE_RE.finditer(text)})
 
 
+#: Catalogue values that are the same in both languages by design (test_i18n.py).
+_SAME_BY_DESIGN = {"term.limit.lsl", "term.limit.usl", "term.limit.nominal", "term.chart.imr",
+                   "phase.left_out_item", "warn.detail"}
+
+
+def _english_pieces() -> set[str]:
+    """The fixed English texts of the catalogue that a Turkish report must not contain.
+
+    Whole values of five characters or more, and the fixed pieces (12
+    characters or more) of templates with placeholders; markup removed.
+    Identifiers such as ``one_sided_spec`` are left out: they are also the
+    codes the Code columns show in every language.
+    """
+    pieces = set()
+    for key, en in catalog_en.CATALOG.items():
+        if key in _SAME_BY_DESIGN:
+            continue
+        literals = [lit for lit, _, _, _ in string.Formatter().parse(en)]
+        if len(literals) == 1 and len(en) >= 5:
+            pieces.add(en)
+        else:
+            pieces.update(lit.strip() for lit in literals if len(lit.strip()) >= 12)
+    pieces = {re.sub(r"<[^>]+>", "", p).replace("&amp;", "&").replace("&lt;", "<") for p in pieces}
+    return {p for p in pieces if not re.fullmatch(r"[a-z0-9_]+", p)}
+
+
+def _english_catalogue_text(text: str) -> list[str]:
+    return sorted(p for p in _english_pieces()
+                  if re.search(r"(?<!\w)" + re.escape(p) + r"(?!\w)", text))
+
+
 def _tr(name: str):
     request, cleaning = scenario(name)
     return dataclasses.replace(request, lang="tr"), cleaning
@@ -153,34 +184,12 @@ class TestSingleReport:
         assert _residue(text) == [], name
 
     def test_no_english_catalogue_text_left(self, stories) -> None:
-        """No fixed English text of the catalogue in any Turkish story (beyond the word list).
-
-        Every English value that differs from its Turkish one is looked for:
-        whole values of five characters or more, and the fixed pieces (12
-        characters or more) of templates with placeholders.
-        """
-        # The values that are the same in both languages by design (test_i18n.py).
-        same_by_design = {"term.limit.lsl", "term.limit.usl", "term.limit.nominal",
-                          "term.chart.imr", "phase.left_out_item", "warn.detail"}
-        pieces = set()
-        for key, en in catalog_en.CATALOG.items():
-            if key in same_by_design:
-                continue
-            literals = [lit for lit, _, _, _ in string.Formatter().parse(en)]
-            if len(literals) == 1 and len(en) >= 5:
-                pieces.add(en)
-            else:
-                pieces.update(lit.strip() for lit in literals if len(lit.strip()) >= 12)
-        pieces = {re.sub(r"<[^>]+>", "", p).replace("&amp;", "&").replace("&lt;", "<") for p in pieces}
-        # Identifiers such as "one_sided_spec" are also the codes the Code columns show.
-        pieces = {p for p in pieces if not re.fullmatch(r"[a-z0-9_]+", p)}
+        """No fixed English text of the catalogue in any Turkish story (beyond the word list)."""
         for name in REPORT_SCENARIOS:
             text = _cut_kept_english("\n".join(stories[(name, "tr")]))
             for data in ("Operator A", "Golden corpus scenario", "Inside diameter"):
                 text = text.replace(data, "")   # the corpus' meta values are data, not report text
-            left = sorted(p for p in pieces
-                          if re.search(r"(?<!\w)" + re.escape(p) + r"(?!\w)", text))
-            assert left == [], (name, left)
+            assert _english_catalogue_text(text) == [], name
 
     @pytest.mark.parametrize("name", PDF_SCENARIOS)
     def test_turkish_words_are_there(self, name: str) -> None:
@@ -199,7 +208,8 @@ class TestSingleReport:
     def test_calculations_appendix_says_it_is_english(self, stories) -> None:
         lines = stories[("pistonrings", "tr")]
         start = lines.index(t("pdf.calc.h", "tr"))
-        assert "Hesap adımları İngilizce gösterilmiştir." in lines[start + 1]
+        assert lines[start + 1] == t("pdf.calc.intro", "tr", digits=6)
+        assert lines[start + 1].endswith("İngilizce gösterilmiştir.")   # the brief's note
 
 
 # ---------------------------------------------------------------------------
@@ -343,7 +353,10 @@ class TestSourceTexts:
         en = t("warn.unstable_process", "en",
                detail=" (location chart: N1, N2; dispersion chart: N1)")
         tr, known = localize_source_text(en, "tr")
-        assert known and "(konum grafiği: N1, N2; yayılım grafiği: N1)" in tr
+        detail = t("warn.detail", "tr", items="; ".join(
+            (t("warn.detail.location", "tr", rules="N1, N2"),
+             t("warn.detail.dispersion", "tr", rules="N1"))))
+        assert known and tr == t("warn.unstable_process", "tr", detail=detail)
         odd = t("warn.unstable_process", "en", detail=" (something else: N1)")
         assert localize_source_text(odd, "tr") == (odd, False)
 
@@ -398,13 +411,16 @@ class TestCodesHaveTexts:
     def test_turkish_exclusion_notes(self) -> None:
         request, cleaning = _tr("excluded_rows")
         lines = story_text(run_analysis(request), request, cleaning=cleaning, lang="tr")
-        notes = [ln for ln in lines if ln.startswith("• Satır ")]
-        assert notes == [
-            "• Satır 3: Boş ya da eksik değer.",
-            "• Satır 17: Sayı olarak okunamadı: 'abc'.",
-            "• Satır 18: Değer sonsuz (geçerli bir ölçüm değil).",
-            "• Satır 41: Boş ya da eksik değer.",
+        def note(row: int, reason: str) -> str:
+            return "• " + t("note.row", "tr", row=row, reason=reason)
+
+        expected = [
+            note(3, t("note.reason.missing", "tr")),
+            note(17, t("note.reason.non_numeric", "tr", raw=repr("abc"))),
+            note(18, t("note.reason.non_finite", "tr")),
+            note(41, t("note.reason.missing", "tr")),
         ]
+        assert [ln for ln in lines if ln in expected] == expected
 
 
 # ---------------------------------------------------------------------------
@@ -532,6 +548,45 @@ class TestStudyReport:
         assert len(kept_text) > 0.5 * len(text)
         assert _residue(kept_text) == []
 
+    def test_no_english_catalogue_text_in_study_reports(self, shaft) -> None:
+        """The catalogue-text scan over study reports: the sample study and one that has
+        every cover field, an unspecified column, a failed characteristic and loader notes."""
+        from unittest import mock
+        from reportlab.platypus import SimpleDocTemplate
+        from tests.golden_scenarios import _flowable_lines
+
+        def lines(build) -> str:
+            captured = []
+            real = SimpleDocTemplate.build
+
+            def capture(self, flowables, *args, **kwargs):
+                captured.append(list(flowables))
+                return real(self, flowables, *args, **kwargs)
+
+            with mock.patch.object(SimpleDocTemplate, "build", capture):
+                build()
+            return _cut_kept_english("\n".join(_flowable_lines(captured[0])))
+
+        loaded, _, tr = shaft
+        frame = pd.DataFrame({
+            "çap": list(np.round(np.random.RandomState(3).normal(10, 0.3, 60), 4)),
+            "fazla": [1.0] * 60,
+            "düz": [10.0] * 60,
+        })
+        specs = (CharacteristicSpec("çap", lsl=9.0, usl=11.0, unit="mm"),
+                 CharacteristicSpec("düz", lsl=9.0, usl=11.0),
+                 CharacteristicSpec("yok", lsl=1.0, usl=2.0))
+        forced = run_study(frame, specs, StudyOptions(lang="tr"), source_name="ölçüm.csv")
+        meta = StudyMeta(title="Çalışma", part_id="P-1", customer="Müşteri A", prepared_by="Kalite",
+                         notes="İlk numune.")
+        texts = [
+            lines(lambda: build_study_pdf_bytes(tr, include_calculations=True)),
+            lines(lambda: build_study_pdf_bytes(forced, meta, warnings=("okuma notu",))),
+        ]
+        for text in texts:
+            assert _english_catalogue_text(text) == []
+            assert _residue(text) == []
+
     def test_summary_shows_the_turkish_status_names(self, shaft) -> None:
         _, _, tr = shaft
         first = _pdf_pages(build_study_pdf_bytes(tr, StudyMeta(title="Ç")))[0]
@@ -540,7 +595,8 @@ class TestStudyReport:
         header, rows = summary_table(tr, "tr")
         assert {row[10] for row in rows} == {"Yeterli", "Sınırda", "Yetersiz", "Kararsız",
                                              "Analiz edilemedi"}
-        assert header[1] == "Karakteristik" and header[10] == "Durum"
+        assert header[1] == t("pdf.study.col.name", "tr")
+        assert header[10] == t("pdf.study.col.status", "tr")
 
     def test_every_page_says_sayfa(self, shaft) -> None:
         _, _, tr = shaft
@@ -566,7 +622,7 @@ class TestStudyReport:
         dropped_en = [row["note"] for row in summary_rows(en) if row["status"] == "marginal"]
         dropped_tr = [row["note"] for row in summary_rows(tr) if row["status"] == "marginal"]
         assert dropped_en == dropped_tr == ["1 incomplete subgroup left out"]
-        assert "1 eksik alt grup analiz dışı bırakıldı" in [row[11] for row in summary_table(tr, "tr")[1]]
+        assert t("pdf.study.dropped.one", "tr", k=1) in [row[11] for row in summary_table(tr, "tr")[1]]
 
     def test_language_must_be_the_studys(self, shaft) -> None:
         _, en, tr = shaft
@@ -610,11 +666,12 @@ class TestCommandLine:
         code_tr, tr, out, csv_tr = self._run(tmp_path, capsys, "tr")
         assert code_en == code_tr == EXIT_PARTIAL
         header = tr.out.splitlines()[0].split()
-        assert header[:3] == ["#", "Karakteristik", "Birim"] and "Durum" in header
+        assert header[:3] == ["#", t("pdf.study.col.name", "tr"), t("pdf.study.col.unit", "tr")]
+        assert t("pdf.study.col.status", "tr") in header
         assert "Analiz edilemedi" in tr.out and "Kararsız" in tr.out and "Yeterli" in tr.out
         assert t("cli.report", "tr", path="").strip() in tr.out
-        assert "karakteristik analiz ediliyor" in tr.err
-        assert "Toplam 7 karakteristikten 1 tanesi analiz edilemedi" in tr.err
+        assert t("cli.progress.many", "tr", k=7) in tr.err.splitlines()
+        assert t("cli.failed", "tr", failed=1, total=7) in tr.err.splitlines()
         first = PdfReader(str(out)).pages[0].extract_text()
         assert "Yetersiz" in first and "Sayfa 1" in first
         # The CSV is for machines: the same in both languages, except the free
@@ -667,12 +724,14 @@ class TestCharts:
 
         model, labels = pdf_report._chart_for_lang(self._model(), "tr")
         assert model.title == t("chart.title.xbar_r", "tr")
-        assert model.x_label == "Alt grup" and model.y_label == "Alt grup ortalaması (mm)"
+        assert model.x_label == t("chart.x.subgroup", "tr")
+        assert model.y_label == f"{t('chart.y.xbar_r', 'tr')} (mm)"
         fig = chart_render.render_chart(model, labels=labels)
         try:
             legend = self._legend(fig)
             assert legend[0].startswith("CL = ") and "," in legend[0]
-            assert "Kontrol içindeki gözlem" in legend and "Kontrol limiti dışında" in legend
+            assert t("chart.legend.in_control", "tr") in legend
+            assert t("chart.legend.beyond", "tr") in legend
             assert all(_residue(text) == [] for text in legend)
         finally:
             plt.close(fig)
