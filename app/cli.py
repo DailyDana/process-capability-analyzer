@@ -15,8 +15,12 @@ Exit codes:
   why).
 * :data:`EXIT_USAGE` (2): invalid arguments, a file or sheet that cannot be
   read, no specification table, an output that cannot be written, or an
-  unexpected internal error. Nothing is half written: outputs go to a
-  temporary file first and replace the target only when complete.
+  unexpected internal error. If the summary cannot be written after the
+  report was, the message says where the report is.
+* :data:`EXIT_INTERRUPTED` (130): stopped with Ctrl+C (one line, no traceback).
+
+Nothing is half written: outputs go to a temporary file first and replace the
+target only when complete.
 
 Everything from the customer's files (file names, cell texts, loader
 warnings) is untrusted. On the console it is shown on one line with control
@@ -63,6 +67,7 @@ __all__ = [
     "EXIT_OK",
     "EXIT_PARTIAL",
     "EXIT_USAGE",
+    "EXIT_INTERRUPTED",
     "MAX_CONSOLE_WARNINGS",
     "main",
     "console_text",
@@ -73,6 +78,8 @@ __all__ = [
 EXIT_OK = 0
 EXIT_PARTIAL = 1
 EXIT_USAGE = 2
+#: Ctrl+C (128 + SIGINT, the shell convention).
+EXIT_INTERRUPTED = 130
 
 PROG = "spc-analyzer"
 #: Loader warnings printed on the console; the report lists all of them.
@@ -88,7 +95,6 @@ REPORT_SUFFIX = "_study.pdf"
 _NUMERIC_COLUMNS = {0, 3, 6, 7, 8, 9}  # "#", "n", Cp, Cpk, Pp, Ppk: right-aligned
 #: First characters that make a spreadsheet read a text cell as a formula.
 _FORMULA_START = ("=", "+", "-", "@")
-_CONTROL_START = ("\t", "\r", "\n")
 #: Characters not allowed in a Windows file name (and the path separators).
 _UNSAFE_NAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f]')
 _RESERVED_NAMES = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} | {
@@ -119,10 +125,17 @@ def csv_cell(value: object) -> str:
 
     ``None`` is an empty cell, booleans ``true``/``false``, numbers in full
     precision with a decimal point (``repr`` of the float, ``inf``/``nan`` as
-    such). A text cell that starts with ``=``, ``+``, ``-`` or ``@`` (also
-    after leading blanks, also in full-width form such as ``＝``) or with a
-    tab or line break is prefixed with ``'`` so a spreadsheet shows it as text
-    instead of running it as a formula. Numbers are never prefixed.
+    such); numbers are never changed. Text cells are made safe for a
+    spreadsheet whatever its list separator is (Turkish Excel splits a CSV
+    line at ``;``, so the middle of one cell can become a cell of its own):
+
+    * line breaks, tabs and other control characters become one blank (so a
+      cell never splits a row);
+    * a formula character (``=``, ``+``, ``-``, ``@`` or a full-width form
+      such as ``＝``) gets a ``'`` in front of it when it starts the cell
+      (after blanks and invisible characters) or follows a ``;`` or ``,``
+      (and blanks or invisible characters after it). At the start of the
+      cell the ``'`` is put first.
     """
     if value is None:
         return ""
@@ -132,22 +145,46 @@ def csv_cell(value: object) -> str:
         return str(int(value))
     if isinstance(value, numbers.Real):
         return repr(float(value))
-    text = str(value)
-    if _looks_like_formula(text):
-        return "'" + text
-    return text
+    return _neutralise(str(value))
 
 
-def _looks_like_formula(text: str) -> bool:
-    if not text:
-        return False
-    if text.startswith(_CONTROL_START):
-        return True
-    stripped = text.lstrip()
-    if not stripped:
-        return False
-    first = unicodedata.normalize("NFKC", stripped[0])[:1]
-    return first in _FORMULA_START or first in _CONTROL_START
+def _is_control(ch: str) -> bool:
+    return unicodedata.category(ch) in ("Cc", "Zl", "Zp")
+
+
+def _is_skippable(ch: str) -> bool:
+    """Blank or invisible: does not end the run before a formula character."""
+    return ch.isspace() or unicodedata.category(ch) == "Cf"
+
+
+def _is_formula_char(ch: str) -> bool:
+    return unicodedata.normalize("NFKC", ch)[:1] in _FORMULA_START
+
+
+def _neutralise(text: str) -> str:
+    # Runs of control characters (CR, LF, tab, U+2028 ...) become one blank.
+    flat: list[str] = []
+    for ch in text:
+        if _is_control(ch):
+            if not flat or flat[-1] != " ":
+                flat.append(" ")
+        else:
+            flat.append(ch)
+    out: list[str] = []
+    at_start = True      # only blanks/invisible characters so far
+    after_sep = False    # a ';' or ',' and then only blanks/invisible characters
+    for ch in flat:
+        if _is_formula_char(ch) and (at_start or after_sep):
+            if at_start:
+                out.insert(0, "'")
+            else:
+                out.append("'")
+        out.append(ch)
+        if ch in ";,":
+            after_sep, at_start = True, False
+        elif not _is_skippable(ch):
+            after_sep = at_start = False
+    return "".join(out)
 
 
 # ---------------------------------------------------------------------------
@@ -401,7 +438,9 @@ def build_parser() -> argparse.ArgumentParser:
     study.add_argument("--calculations", action="store_true",
                        help="add each characteristic's calculations table")
     study.add_argument("--quiet", action="store_true",
-                       help="print nothing but errors and the file loader's warnings")
+                       help="print nothing on standard output; errors, warnings about the "
+                            "file and the count of characteristics that could not be "
+                            "analysed still go to standard error")
     return parser
 
 
@@ -424,14 +463,19 @@ def _run_study_command(args: argparse.Namespace) -> int:
         if _same_file(summary_path, out_path):
             raise CliError("The report and the summary cannot be the same file.")
 
-    study_input = load_study(
-        data,
-        data_path.name,
-        sheet=args.sheet,
-        specs_data=specs_data,
-        specs_filename=specs_path.name if specs_path else "",
-        specs_sheet=args.specs_sheet,
-    )
+    with warnings.catch_warnings(record=True) as caught_loading:
+        warnings.simplefilter("always")
+        study_input = load_study(
+            data,
+            data_path.name,
+            sheet=args.sheet,
+            specs_data=specs_data,
+            specs_filename=specs_path.name if specs_path else "",
+            specs_sheet=args.specs_sheet,
+        )
+    # Warnings from reading the customer's file are shown even with --quiet,
+    # like the loader's own warnings.
+    _report_caught(caught_loading, quiet=False)
     _print_warnings(list(study_input.warnings))
     if not study_input.ok or study_input.frame is None:
         raise CliError(study_input.error or "The study could not be read.")
@@ -458,7 +502,11 @@ def _run_study_command(args: argparse.Namespace) -> int:
     _write_atomic(out_path, lambda handle: handle.write(pdf), "report")
     if summary_path is not None:
         csv_bytes = _summary_csv(study)
-        _write_atomic(summary_path, lambda handle: handle.write(csv_bytes), "summary")
+        try:
+            _write_atomic(summary_path, lambda handle: handle.write(csv_bytes), "summary")
+        except CliError as exc:
+            raise CliError(f"{exc} The report was written to "
+                           f"'{console_text(out_path.resolve())}'.") from None
 
     if not args.quiet:
         header, rows = summary_table(study)
@@ -498,6 +546,14 @@ def _report_caught(caught: Sequence[warnings.WarningMessage], quiet: bool) -> No
 def main(argv: Optional[Sequence[str]] = None) -> int:
     """Run the command line; returns the exit code (see the module docstring)."""
     _make_safe_streams()
+    try:
+        return _main(argv)
+    except KeyboardInterrupt:
+        _err("Interrupted.")
+        return EXIT_INTERRUPTED
+
+
+def _main(argv: Optional[Sequence[str]]) -> int:
     parser = build_parser()
     try:
         args = parser.parse_args(list(sys.argv[1:] if argv is None else argv))

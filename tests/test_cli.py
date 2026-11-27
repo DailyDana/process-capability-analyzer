@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 import runpy
 import sys
 import warnings
@@ -456,15 +457,80 @@ class TestOutputPaths:
 # ---------------------------------------------------------------------------
 class TestCsvInjection:
     @pytest.mark.parametrize("text", [
-        "=cmd()", "+1", "-1+1", "@SUM(A1)", "\t=1", "\r=1", "\n=1", " =1", "\u3000=1",
+        "=cmd()", "+1", "-1+1", "@SUM(A1)", " =1", chr(0x3000) + "=1",
         "＝SUM(1)", "＋1", "－1", "＠x",
     ])
     def test_formula_like_text_is_prefixed(self, text):
         assert csv_cell(text) == "'" + text
 
-    @pytest.mark.parametrize("text", ["Boy", "Çap", "", "a=b", "1-2", "X̄–R", "'quoted"])
+    @pytest.mark.parametrize("text, expected", [
+        ("\t=1", "' =1"), ("\r=1", "' =1"), ("\n=1", "' =1"),
+        ("a\n=1+9;y", "a =1+9;y"),            # the row is no longer split at the line break
+        ("a\r\n@SUM(1)", "a @SUM(1)"),
+        ("a\tb" + chr(0x0B) + "c" + chr(0x85) + "d", "a b c d"),
+        ("line" + chr(0x2028) + "two", "line two"),
+    ])
+    def test_line_breaks_and_controls_become_one_blank(self, text, expected):
+        assert csv_cell(text) == expected
+
+    @pytest.mark.parametrize("text, expected", [
+        ("x;=1+9;y", "x;'=1+9;y"),
+        ("x; =1+9", "x; '=1+9"),
+        ("x,=1", "x,'=1"),
+        ("x;＝1", "x;'＝1"),
+        ("x;-1+1", "x;'-1+1"),
+        ("x;@SUM(1);y,+2", "x;'@SUM(1);y,'+2"),
+        ("x;" + chr(0x200B) + "=1", "x;" + chr(0x200B) + "'=1"),
+        (chr(0x200B) + "=1", "'" + chr(0x200B) + "=1"),
+        ("a\n=1+9;=2", "a =1+9;'=2"),
+    ])
+    def test_formula_after_a_list_separator_is_prefixed(self, text, expected):
+        # A spreadsheet whose list separator is ';' (Turkish Excel) splits the
+        # line there, so a formula character after ';' or ',' starts a new cell.
+        assert csv_cell(text) == expected
+
+    @pytest.mark.parametrize("text", ["Boy", "Çap", "", "a=b", "1-2", "X̄–R", "'quoted",
+                                      "a;b", "a, b", "Row 3: LSL 1,5"])
     def test_ordinary_text_is_unchanged(self, text):
         assert csv_cell(text) == text
+
+    @pytest.mark.parametrize("value, expected", [
+        (-1e20, "-1e+20"), (-1.5e-09, "-1.5e-09"),
+        (1.0606048481117964e+20, "1.0606048481117964e+20"),
+    ])
+    def test_signed_and_exponent_numbers_are_unchanged(self, value, expected):
+        assert csv_cell(value) == expected
+
+    def test_separator_variants_round_trip_through_a_real_file(self, tmp_path, capsys):
+        names = ["x;=1+9;y", "x; =1+9", "x,=1", "a\n=1+9;y", "a\r\n@SUM(1)", "x;＝1",
+                 "x;-1+1", "a;b", "Low"]
+        data = {name: _values(30 + i, 10.0, 0.3) for i, name in enumerate(names)}
+        data["Low"] = _values(98, 5.0, 0.3)  # negative Cpk/Ppk
+        book = _workbook(tmp_path / "sep.xlsx", data,
+                         [[name, 9.0, 11.0, "x;=3+4;y" if name == "Low" else "mm"]
+                          for name in names])
+        summary = tmp_path / "s.csv"
+        code, _, err = _run(capsys, ["study", book, "--summary", summary, "--quiet"])
+        assert code == EXIT_OK, err
+        raw = summary.read_bytes().decode("utf-8-sig")
+        assert raw.count("\r\n") == 1 + len(names) and "\n" not in raw.replace("\r\n", "")
+        table = _read_csv(summary)
+        assert len(table) == 1 + len(names)
+        assert all(len(row) == len(SUMMARY_KEYS) for row in table)
+        for row in table[1:]:
+            for cell in row:
+                for piece in re.split(r"[;,]", cell):
+                    first = piece.lstrip(" " + chr(0x200B))[:1]
+                    assert first not in ("=", "+", "@", "＝", "＋", "－", "＠"), cell
+                    if first == "-":
+                        float(piece)  # only a number may start with '-' (Cpk, Ppk ...)
+        by_name = {dict(zip(table[0], row))["name"]: dict(zip(table[0], row)) for row in table[1:]}
+        assert {"x;'=1+9;y", "x; '=1+9", "x,'=1", "a =1+9;y", "a @SUM(1)", "x;'＝1",
+                "x;'-1+1", "a;b", "Low"} == set(by_name)
+        low = by_name["Low"]
+        assert low["unit"] == "x;'=3+4;y"
+        assert float(low["cpk"]) < 0 and low["cpk"].startswith("-")
+        assert float(low["ppk"]) < 0 and low["ppk"].startswith("-")
 
     @pytest.mark.parametrize("value, expected", [
         (-0.25, "-0.25"), (1.0 / 3.0, repr(1.0 / 3.0)), (np.float64(-1.5), "-1.5"),
@@ -561,3 +627,103 @@ class TestConsoleText:
         lines = cli.format_table(header, rows)
         assert len(lines) == 4
         assert len({cli._width(line) for line in lines}) == 1
+
+
+# ---------------------------------------------------------------------------
+# Review fixes (T5 fix round 1)
+# ---------------------------------------------------------------------------
+def _openpyxl_warning_book(src: Path, dst: Path) -> Path:
+    """A copy of ``src`` that openpyxl reads with a UserWarning (unsupported extLst)."""
+    import zipfile
+
+    with zipfile.ZipFile(src) as zin, zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as zout:
+        for item in zin.infolist():
+            data = zin.read(item.filename)
+            if item.filename.startswith("xl/worksheets/sheet"):
+                data = data.replace(
+                    b"</worksheet>",
+                    b'<extLst><ext uri="{CCE6A557-97BC-4B89-ADB6-D9C93CAAB3DF}"/></extLst>'
+                    b"</worksheet>")
+            zout.writestr(item, data)
+    return dst
+
+
+class TestReviewFixes:
+    def test_loader_python_warnings_become_one_note(self, tmp_path, capsys, monkeypatch):
+        book = _workbook(tmp_path / "w.xlsx", {"Boy": DATA["Boy"]}, [SPEC_ROWS[1]])
+        real = cli.load_study
+
+        def noisy(*args, **kwargs):
+            warnings.warn("Data Validation extension is not supported\nand will be removed",
+                          UserWarning)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(cli, "load_study", noisy)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")  # a warning leaking out of main fails the test
+            code, _, err = _run(capsys, ["study", book, "--quiet"])
+        assert code == EXIT_OK, err
+        assert err.strip().splitlines() == [
+            "note: UserWarning: Data Validation extension is not supported ↵ and will be removed"]
+
+    def test_real_openpyxl_warning_is_not_printed_raw(self, tmp_path):
+        import subprocess
+
+        src = _workbook(tmp_path / "src.xlsx", {"Boy": DATA["Boy"]}, [SPEC_ROWS[1]])
+        book = _openpyxl_warning_book(src, tmp_path / "warnbook.xlsx")
+        root = Path(__file__).resolve().parent.parent
+        result = subprocess.run(
+            [sys.executable, "-m", "app", "study", str(book), "--quiet"],
+            cwd=str(root), capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=300, env={**__import__("os").environ, "MPLBACKEND": "Agg"},
+        )
+        assert result.returncode == EXIT_OK, result.stderr
+        assert "UserWarning" in result.stderr  # the note names the category ...
+        assert "warn(" not in result.stderr and ".py:" not in result.stderr  # ... raw lines do not
+        assert all(line.startswith(("note: ", "warning: "))
+                   for line in result.stderr.strip().splitlines())
+
+    def test_ctrl_c_is_one_line_and_130(self, tmp_path, capsys, monkeypatch):
+        book = _workbook(tmp_path / "c.xlsx", DATA, SPEC_ROWS)
+
+        def interrupt(*args, **kwargs):
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(cli, "run_study", interrupt)
+        code, out, err = _run(capsys, ["study", book])
+        assert code == 130
+        assert err.strip().splitlines()[-1] == "Interrupted."
+        _no_traceback(err)
+        assert not (tmp_path / "c_study.pdf").exists()
+
+    def test_summary_write_failure_says_the_report_was_written(self, tmp_path, capsys,
+                                                                monkeypatch):
+        book = _workbook(tmp_path / "s.xlsx", {"Boy": DATA["Boy"]}, [SPEC_ROWS[1]])
+        report, summary = tmp_path / "r.pdf", tmp_path / "s.csv"
+        real = cli.os.replace
+        calls = []
+
+        def second_fails(src, dst):
+            calls.append(dst)
+            if len(calls) == 2:
+                raise PermissionError(13, "Permission denied")
+            return real(src, dst)
+
+        monkeypatch.setattr(cli.os, "replace", second_fails)
+        code, _, err = _run(capsys, ["study", book, "--out", report, "--summary", summary,
+                                     "--quiet"])
+        assert code == EXIT_USAGE
+        assert err.strip().splitlines() == [
+            f"error: The summary '{summary}' could not be written: Permission denied. "
+            f"The report was written to '{report.resolve()}'."]
+        assert report.read_bytes().startswith(b"%PDF")
+        assert not summary.exists()
+
+    def test_quiet_partial_run_still_says_how_many_failed(self, tmp_path, capsys):
+        book = _workbook(tmp_path / "p.xlsx", {"Boy": DATA["Boy"]},
+                         [SPEC_ROWS[1], ["Missing", 1, 2, "mm"]])
+        code, out, err = _run(capsys, ["study", book, "--quiet"])
+        assert code == EXIT_PARTIAL
+        assert out == ""
+        assert err.strip().splitlines() == [
+            "1 of 2 characteristic(s) could not be analysed; the report lists the reasons."]
