@@ -35,7 +35,7 @@ import re
 import unicodedata
 import zipfile
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any, NamedTuple, Optional
 
 import numpy as np
 import pandas as pd
@@ -629,18 +629,41 @@ _CHART_ALIASES = {
 }
 
 
-#: Dash-like characters in a header, all read as a minus (decision 25): hyphen-minus,
+#: Dash-like characters in a header, all read as a minus (decisions 25 and 31): hyphen-minus,
 #: hyphen, non-breaking hyphen, figure dash, en dash, em dash, minus sign, small and
-#: full-width hyphen-minus.
-_HEADER_MINUS = "".join(map(chr, (0x2D, 0x2010, 0x2011, 0x2012, 0x2013, 0x2014, 0x2212, 0xFE63, 0xFF0D)))
+#: full-width hyphen-minus, superscript and subscript minus, heavy minus sign.
+_HEADER_MINUS = frozenset(map(chr, (
+    0x2D, 0x2010, 0x2011, 0x2012, 0x2013, 0x2014, 0x2212, 0xFE63, 0xFF0D, 0x207B, 0x208B, 0x2796,
+)))
+#: Plus-like characters (decision 31): plus, full-width and small plus, superscript and
+#: subscript plus, heavy plus sign.
+_HEADER_PLUS = frozenset(map(chr, (0x2B, 0xFF0B, 0xFE62, 0x207A, 0x208A, 0x2795)))
+#: Longest header that is mapped at all (decision 30); a longer one is ignored with a
+#: warning before any regular expression runs on it.
+MAX_HEADER_LENGTH = 256
 _BRACKET_GROUP = re.compile(r"[(\[]([^()\[\]]*)[)\]]")
+_WORD = re.compile(r"[^\W_]+")
 _TOLERANCE_WORDS = ("tolerance", "tolerans", "tol")
 _UPPER_WORDS = ("upper", "plus", "arti", "üst", "ust")
 _LOWER_WORDS = ("lower", "minus", "eksi", "alt")
+#: Words that make a tolerance header mean a limit or a total band rather than a
+#: deviation (decision 28, folded): such a header is not recognised.
+_UNSURE_WORDS = frozenset(
+    ("max", "maks", "min", "limit", "limiti", "sinir", "siniri", "total", "toplam", "range")
+)
 #: A tolerance name once folded: an optional side word, the tolerance word, an optional side word.
 _TOLERANCE_NAME = re.compile(
     "^({0})?({1})({0})?$".format("|".join(_UPPER_WORDS + _LOWER_WORDS), "|".join(_TOLERANCE_WORDS))
 )
+
+
+class HeaderMatch(NamedTuple):
+    """What a specification header is; see ``_classify_header``."""
+
+    key: Optional[str]
+    conflict: bool = False          # a side word against the signs; the word was followed
+    dash_before_unit: bool = False  # "Tolerance – (mm)": read as tol_minus, may be a separator
+    too_long: bool = False          # longer than MAX_HEADER_LENGTH, not mapped
 
 
 def _side_of_word(word: Optional[str]) -> Optional[str]:
@@ -658,64 +681,105 @@ def _lower_header(raw: Any) -> str:
 
 
 def _sign_marks(text: str) -> tuple[bool, bool]:
-    """Plus and minus signs in a header: ``(plus, minus)`` (decision 25).
+    """Plus and minus signs in a header: ``(plus, minus)`` (decisions 25 and 31).
 
-    ``text`` is already lower case. ``±`` is always both. A ``+`` or a dash-like
-    character is not a sign when the first non-space character on each side is
-    a letter, a digit or ``^`` (a hyphen inside a word, ``Üst-Tolerans``, or
-    inside a unit, ``N-m``, ``N - m``, ``10^-3 mm``); everywhere else it is a sign
-    (``+/-``, ``-Tol``, ``Tol -``, ``(+)``, ``(-ve)``, ``(- mm)``, ``(+, mm)``).
-    Brackets make no difference.
+    ``text`` is already lower case. ``±`` is always both. A plus-like or a
+    dash-like character is not a sign when the first non-space character on each
+    side is a letter, a digit or ``^`` (a hyphen inside a word, ``Üst-Tolerans``,
+    or inside a unit, ``N-m``, ``N - m``, ``10^-3 mm``); everywhere else it is a
+    sign (``+/-``, ``-Tol``, ``Tol -``, ``(+)``, ``(-ve)``, ``(- mm)``, ``(+, mm)``).
+    Brackets make no difference. One pass each way, no copies.
     """
     def joins(char: str) -> bool:
         return char.isalnum() or char == "^"
 
+    length = len(text)
+    joins_after = [False] * (length + 1)  # the first non-space character from here on joins
+    for index in range(length - 1, -1, -1):
+        char = text[index]
+        joins_after[index] = joins_after[index + 1] if char.isspace() else joins(char)
     plus = minus = "±" in text
+    joins_before = False                  # the last non-space character so far joins
     for index, char in enumerate(text):
-        if char != "+" and char not in _HEADER_MINUS:
-            continue
-        before = text[:index].rstrip()[-1:]
-        after = text[index + 1:].lstrip()[:1]
-        if before and after and joins(before) and joins(after):
-            continue
-        if char == "+":
-            plus = True
-        else:
-            minus = True
+        if (char in _HEADER_PLUS or char in _HEADER_MINUS) and not (
+            joins_before and joins_after[index + 1]
+        ):
+            if char in _HEADER_PLUS:
+                plus = True
+            else:
+                minus = True
+        if not char.isspace():
+            joins_before = joins(char)
     return plus, minus
 
 
-def _classify_header(raw: Any) -> tuple[Optional[str], bool]:
-    """Which specification column a header is, and whether its words and signs disagree.
+def _dash_before_unit(text: str) -> bool:
+    """Whether a lone dash stands between the name and a unit at the end (decision 29).
 
-    Returns ``(key, conflict)``; ``key`` is None for a header that is not
-    recognised. The steps, in this order:
+    ``tolerance – (mm)``: the dash follows a letter or digit, only a bracket
+    holding a unit comes after it, and nothing else in the header is a sign.
+    """
+    unit = _BRACKET_SUFFIX.search(text)
+    if unit is None or not _WORD.search(unit.group()):
+        return False
+    head = text[: unit.start()].rstrip()
+    if not head or head[-1] not in _HEADER_MINUS:
+        return False
+    name = head[:-1].rstrip()
+    if not name or not name[-1].isalnum():
+        return False
+    return not any(_sign_marks(name + " " + unit.group().strip()))
 
-    1. Normalise: Turkish ``İ``/``I``/``ı`` to ``i``, lower case.
-    2. A unit or note in brackets at the end is dropped for the name
+
+def _without_dash(label: str) -> str:
+    """``Tolerance – (mm)`` as ``Tolerance (mm)`` (only called when ``_dash_before_unit``)."""
+    unit = _BRACKET_SUFFIX.search(label)
+    if unit is None:
+        return label
+    return label[: unit.start()].rstrip()[:-1].rstrip() + " " + unit.group().strip()
+
+
+def _classify_header(raw: Any) -> HeaderMatch:
+    """Which specification column a header is (``key``; None if not recognised), with flags.
+
+    The steps, in this order:
+
+    1. A header longer than ``MAX_HEADER_LENGTH`` is not mapped (``too_long``).
+    2. Normalise: Turkish ``İ``/``I``/``ı`` to ``i``, lower case.
+    3. A unit or note in brackets at the end is dropped for the name
        (``LSL (mm)``, ``n [pcs]``; decision 11). A name that is not a tolerance
        name keeps its key whatever signs it carries (``LSL (-)`` is ``lsl``).
-    3. A tolerance name is the tolerance word with at most one side word
+    4. A tolerance name is the tolerance word with at most one side word
        before or after it, once every bracket and every non-letter is taken
        out (``Üst-Tolerans``, ``Tol Lower``, ``Tolerance Upper``, ``Tol (mm) +``).
        Only that exact shape counts, so ``Upper Tolerance Limit``,
        ``Tolerance Class`` and ``Tol Max`` stay unrecognised.
-    4. Side words (Upper/Lower, Plus/Minus, Üst/Alt, Artı/Eksi), in the name or
+    5. A tolerance header with a word for a limit or a total band anywhere,
+       brackets included (``Tol (min)``, ``Tolerance (Upper Limit)``,
+       ``Tolerans (toplam)``; see ``_UNSURE_WORDS``), is not recognised: no guess.
+    6. Side words (Upper/Lower, Plus/Minus, Üst/Alt, Artı/Eksi), in the name or
        in a bracket (``Tol (alt)``, ``Tolerance (Upper)``), decide the side:
        ``tol_plus`` or ``tol_minus``. Words for both sides inside brackets
        (``Tol (plus/minus)``, ``Tolerans (artı/eksi)``) are the ``±`` in words:
        ``tol``. Words for both sides in the name (``Upper/Lower Tol``) or a
        bracket against the name (``Üst Tolerans (alt)``) make the header
        unrecognised rather than guessed.
-    5. Without a side word the signs decide (see ``_sign_marks``): plus and
-       minus ``tol``, plus only ``tol_plus``, minus only ``tol_minus``, none ``tol``.
-    6. A side word against the signs (``Üst Tol (-)``, ``Upper Tol (+/-)``): the
-       word wins and ``conflict`` is True, so the caller warns.
+    7. A lone dash between the name and a unit at the end (``Tolerance – (mm)``)
+       may be a minus or only a separator. With a side word it is not a sign
+       (``Upper Tol – (mm)`` is ``tol_plus``, no conflict); without one the header
+       is ``tol_minus`` with ``dash_before_unit`` set, so the caller can warn.
+    8. Otherwise the signs decide (see ``_sign_marks``): plus and minus ``tol``,
+       plus only ``tol_plus``, minus only ``tol_minus``, none ``tol``.
+    9. A side word against the signs (``Üst Tol (-)``, ``Upper Tol (+/-)``): the
+       word wins and ``conflict`` is set, so the caller warns.
 
     A header that is only signs is the symmetric ``tol`` when it has both
     (``+/-``, ``±``) and unrecognised otherwise.
     """
-    text = _lower_header(raw)
+    raw_text = str(raw)
+    if len(raw_text.strip()) > MAX_HEADER_LENGTH:
+        return HeaderMatch(None, too_long=True)
+    text = _lower_header(raw_text)
     base = text
     while True:
         stripped = _BRACKET_SUFFIX.sub("", base)
@@ -724,7 +788,7 @@ def _classify_header(raw: Any) -> tuple[Optional[str], bool]:
         base = stripped
     key = _HEADER_MAP.get(_fold(base))
     if key is not None and key not in _TOLERANCE_KEYS:
-        return key, False
+        return HeaderMatch(key)
 
     name, brackets = text, []
     while True:
@@ -734,33 +798,40 @@ def _classify_header(raw: Any) -> tuple[Optional[str], bool]:
             break
         name = unbracketed
     plus, minus = _sign_marks(text)
-    by_signs = "tol" if plus == minus else ("tol_plus" if plus else "tol_minus")
 
     match = _TOLERANCE_NAME.match(_fold(name))
     if match is None:
         if key is None and not _fold(name) and plus and minus:
-            return "tol", False  # a header that is only a sign mark, like "+/-"
-        return key, False
+            return HeaderMatch("tol")  # a header that is only a sign mark, like "+/-"
+        return HeaderMatch(key)
+    if any(_fold(word) in _UNSURE_WORDS for word in _WORD.findall(text)):
+        return HeaderMatch(None)  # a limit or a total band, perhaps: not guessed
     named = {_side_of_word(match.group(1)), _side_of_word(match.group(3))} - {None}
     bracketed = {
-        _side_of_word(_fold(word)) for content in brackets for word in re.findall(r"[^\W_]+", content)
+        _side_of_word(_fold(word)) for content in brackets for word in _WORD.findall(content)
     } - {None}
     if len(named) > 1 or (named and bracketed - named):
-        return None, False  # words for both sides around the name: not guessed
+        return HeaderMatch(None)  # words for both sides around the name: not guessed
+    dash_before_unit = _dash_before_unit(text)
+    if dash_before_unit:
+        plus = minus = False
+    by_signs = "tol" if plus == minus else ("tol_plus" if plus else "tol_minus")
     if named:
         side = named.pop()
     elif len(bracketed) > 1:
         side = "tol"  # both side words in brackets, "(plus/minus)": the ± written in words
     elif bracketed:
         side = bracketed.pop()
+    elif dash_before_unit:
+        return HeaderMatch("tol_minus", dash_before_unit=True)
     else:
-        return by_signs, False
-    return side, (plus or minus) and by_signs != side
+        return HeaderMatch(by_signs)
+    return HeaderMatch(side, conflict=(plus or minus) and by_signs != side)
 
 
 def _map_header(raw: Any) -> Optional[str]:
     """Which specification column a header is, or None (see ``_classify_header``)."""
-    return _classify_header(raw)[0]
+    return _classify_header(raw).key
 
 
 def _number(value: Any, decimal_comma: bool = True) -> tuple[Optional[float], Optional[str]]:
@@ -837,10 +908,18 @@ def parse_specs(
     errors: list[str] = []
     warnings: list[str] = []
     columns: dict[str, int] = {}
+    dash_columns: dict[int, str] = {}
     for position, raw in enumerate(frame.columns):
-        key, conflict = _classify_header(raw)
+        match = _classify_header(raw)
+        key = match.key
         label = _name_text(raw)
-        if conflict:
+        if match.too_long:
+            warnings.append(
+                f"Column '{label[:40]}...' in the specification table is longer than "
+                f"{MAX_HEADER_LENGTH} characters and was ignored."
+            )
+            continue
+        if match.conflict:
             side = {"tol_plus": "upper side", "tol_minus": "lower side"}.get(key, "both sides")
             plus, minus = _sign_marks(_lower_header(raw))
             signs = "plus and minus" if plus and minus else ("plus" if plus else "minus")
@@ -848,6 +927,8 @@ def parse_specs(
                 f"Column '{label}' in the specification table names the {side} but carries "
                 f"a {signs} sign; the side word was followed and it was read as {key}."
             )
+        if match.dash_before_unit:
+            dash_columns[position] = label
         if key is None:
             warnings.append(
                 f"Column '{label}' in the specification table was not recognised and was ignored."
@@ -858,6 +939,14 @@ def parse_specs(
             )
         else:
             columns[key] = position
+    if columns.get("tol_minus") in dash_columns and "tol_plus" not in columns:
+        label = dash_columns[columns["tol_minus"]]
+        warnings.append(
+            f"Column '{label}' in the specification table was read as the lower tolerance "
+            "(tol_minus) because of the dash, and the table has no upper tolerance column; if "
+            "the dash only separates the unit and the tolerance is symmetric, write "
+            f"'{_without_dash(label)}'."
+        )
     if "characteristic" not in columns:
         found = ", ".join(f"'{_name_text(c)}'" for c in frame.columns) or "(none)"
         errors.append(
@@ -918,6 +1007,16 @@ def parse_specs(
         used_derived = (usl is None and derived_usl is not None) or (
             lsl is None and derived_lsl is not None
         )
+        if used_derived and tol is not None and (tol_plus is not None or tol_minus is not None):
+            sources = []
+            for label, explicit, sided in (("USL", usl, "tol_plus"), ("LSL", lsl, "tol_minus")):
+                own = tol_plus if sided == "tol_plus" else tol_minus
+                source = label.lower() if explicit is not None else (sided if own is not None else "tol")
+                sources.append(f"{label} from {source}")
+            row_warnings.append(
+                f"Row {number}: both the symmetric tol and a one-sided tolerance are filled; "
+                f"{', '.join(sources)}."
+            )
         if usl is None:
             usl = derived_usl
         if lsl is None:

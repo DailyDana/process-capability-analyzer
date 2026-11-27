@@ -1180,6 +1180,25 @@ TOLERANCE_HEADERS = [
     # both side words in the name, or a bracket against the name: not recognised (a warning)
     ("Upper/Lower Tol", None), ("Tol Upper/Lower", None), ("Tolerance Plus/Minus", None),
     ("Plus/Minus Tol", None), ("Tolerance Upper/Lower", None), ("Üst Tolerans (alt)", None),
+    # decision 28: max, min, limit, total, range... anywhere: not recognised (a warning, no guess)
+    ("Tol (min)", None), ("Tol (max)", None), ("Tol (maks)", None), ("Tolerance (Max)", None),
+    ("Tolerance (Min)", None), ("Tolerance (Upper Limit)", None), ("Tolerance (Lower Limit)", None),
+    ("Tolerance (upper limit)", None), ("Tolerans (üst sınır)", None), ("Tolerans (alt sınırı)", None),
+    ("Tolerans (Limiti)", None), ("Tol (limit)", None), ("Tol (total)", None),
+    ("Tolerance (total)", None), ("Tol (toplam)", None), ("Tolerans (toplam)", None),
+    ("Tol (range)", None), ("Tolerance (range)", None), ("Min Tol", None),
+    ("Üst Tolerans (max)", None), ("Tol (mm, max)", None), ("Tol (+) [min]", None),
+    ("TOL (MAKS)", None), ("Tolerans (ÜST SINIR)", None),
+    # decision 31: more plus and minus glyphs
+    ("Tol ＋", "tol_plus"), ("Tol ﹢", "tol_plus"), ("Tol⁺", "tol_plus"),
+    ("Tol ₊", "tol_plus"), ("Tol ⁻", "tol_minus"), ("Tol ₋", "tol_minus"),
+    ("Tol ＋/－", "tol"), ("Tol +/⁻", "tol"), ("Tol ➕", "tol_plus"),
+    ("Tol ➖", "tol_minus"), ("Tolerance (10⁻³ mm)", "tol"), ("Tolerance (mm⁻¹)", "tol"),
+    # decision 29: a dash between the name and the unit is read as a minus (a warning when alone)
+    ("Tolerance — (mm)", "tol_minus"), ("Tolerans - (mm)", "tol_minus"), ("Tol – [mm]", "tol_minus"),
+    ("Tolerans – (µm)", "tol_minus"), ("Tol - [µm]", "tol_minus"), ("Upper Tol – (mm)", "tol_plus"),
+    ("Lower Tol – (mm)", "tol_minus"), ("Üst Tolerans - (mm)", "tol_plus"),
+    # decision 30 (headers longer than 256 characters): TestLongHeaders
     # not tolerance columns: unchanged
     ("LSL", "lsl"), ("LSL (mm)", "lsl"), ("LSL (-)", "lsl"), ("LSL –", "lsl"), ("ASL", "lsl"),
     ("Alt Limit", "lsl"), ("Min", "lsl"), ("USL", "usl"), ("USL [mm]", "usl"), ("USL (+)", "usl"),
@@ -1595,11 +1614,11 @@ class TestToleranceHeaderRuleEndToEnd:
             assert self._study(header, "0,2").warnings == (), header
 
     def test_classify_reports_the_conflict(self):
-        assert study_loader._classify_header("Üst Tol (-)") == ("tol_plus", True)
-        assert study_loader._classify_header("Üst Tol (+/-)") == ("tol_plus", True)
-        assert study_loader._classify_header("Üst Tol (+)") == ("tol_plus", False)
-        assert study_loader._classify_header("Tol (-)") == ("tol_minus", False)
-        assert study_loader._classify_header("LSL (-)") == ("lsl", False)
+        assert study_loader._classify_header("Üst Tol (-)")[:2] == ("tol_plus", True)
+        assert study_loader._classify_header("Üst Tol (+/-)")[:2] == ("tol_plus", True)
+        assert study_loader._classify_header("Üst Tol (+)")[:2] == ("tol_plus", False)
+        assert study_loader._classify_header("Tol (-)")[:2] == ("tol_minus", False)
+        assert study_loader._classify_header("LSL (-)")[:2] == ("lsl", False)
 
 
 class TestScaleWarningSignWithoutProduct:
@@ -1618,3 +1637,99 @@ class TestScaleWarningSignWithoutProduct:
                            specs_filename="s.csv")
         assert study.ok, study.error
         assert len([w for w in study.warnings if "median" in w]) == 1
+
+
+# ---------------------------------------------------------------------------
+# Review round 5
+# ---------------------------------------------------------------------------
+class TestRoundFiveEndToEnd:
+    """Decisions 28, 29 and 32 through load_study (nominal 10)."""
+
+    DATA = _csv("D\n" + "".join(f"{v}\n".replace(".", ",") for v in _wave(40, 10.0, 0.01)))
+
+    def _study(self, headers: str, values: str):
+        study = load_study(
+            self.DATA, "d.csv",
+            specs_data=_csv(f"characteristic;nominal;{headers};n\nD;10;{values};1\n"),
+            specs_filename="s.csv",
+        )
+        assert study.ok, study.error
+        return study
+
+    def test_limit_like_tolerance_headers_give_no_limits(self):
+        for headers, values in (
+            ("Tol (min)", "-0,1"), ("Tol (max)", "0,3"), ("Tol (max);Tol (min)", "0,3;-0,1"),
+            ("Tol (maks)", "0,3"), ("Tolerance (Upper Limit);Tolerance (Lower Limit)", "10,2;9,8"),
+            ("Tolerans (üst sınır)", "10,2"), ("Tol (total)", "0,4"), ("Tol (toplam)", "0,4"),
+            ("Tol (range)", "0,4"), ("Tol Max;Tol Min", "0,3;-0,1"),
+        ):
+            study = self._study(headers, values)
+            spec = study.specs[0]
+            assert (spec.lsl, spec.usl) == (None, None), headers
+            for header in headers.split(";"):
+                assert any(f"Column '{header}'" in w and "not recognised" in w for w in study.warnings), (
+                    header, study.warnings)
+
+    def test_dash_before_the_unit_warns_when_no_upper_column(self):
+        study = self._study("Tolerance – (mm)", "0,2")
+        assert (study.specs[0].lsl, study.specs[0].usl) == pytest.approx((9.8, None))
+        (warning,) = study.warnings
+        assert "Column 'Tolerance – (mm)'" in warning and "tol_minus" in warning
+        assert "Tolerance (mm)" in warning                    # says how to write it if symmetric
+
+    def test_dash_before_the_unit_with_an_upper_column_is_quiet(self):
+        study = self._study("Tolerance – (mm);Tolerance + (mm)", "0,2;0,1")
+        assert (study.specs[0].lsl, study.specs[0].usl) == pytest.approx((9.8, 10.1))
+        assert study.warnings == ()
+
+    def test_dash_before_the_unit_after_a_side_word_is_not_a_sign(self):
+        study = self._study("Upper Tol – (mm);Lower Tol – (mm)", "0,1;0,2")
+        assert (study.specs[0].lsl, study.specs[0].usl) == pytest.approx((9.8, 10.1))
+        assert study.warnings == ()
+        assert study_loader._classify_header("Upper Tol – (mm)")[:2] == ("tol_plus", False)
+
+    def test_symmetric_and_sided_tolerance_in_one_row_warn(self):
+        study = self._study("Tol;Upper Tol", "0,2;0,1")
+        assert (study.specs[0].lsl, study.specs[0].usl) == pytest.approx((9.8, 10.1))
+        (warning,) = study.warnings
+        assert "Row 2" in warning and "tol_plus" in warning and "tol" in warning
+        assert "USL" in warning and "LSL" in warning
+        # a row that fills only one of them is quiet
+        assert self._study("Tol;Upper Tol", "0,2;").warnings == ()
+        assert self._study("Tol;Upper Tol", ";0,1").warnings == ()
+
+
+class TestLongHeaders:
+    """Decision 30: a header over 256 characters is not mapped, and costs no regex time."""
+
+    LONG = {
+        "nested brackets 40 KB": "Tol " + "(" * 20_000 + ")" * 20_000,
+        "300 000 dashes": "Tol " + "-" * 300_000,
+        "30 KB of spaces": "Tol" + " " * 30_000 + "x",
+        "300-letter unit": "Tol (" + "m" * 300 + ")",
+        "257 letters": "L" * 257,
+    }
+
+    def test_long_headers_are_not_mapped(self):
+        for label, header in self.LONG.items():
+            assert study_loader._map_header(header) is None, label
+        assert study_loader._map_header("Tolerance" + " " * 240 + "(mm)") == "tol"   # 253 characters
+
+    def test_long_headers_load_quickly_with_a_warning(self):
+        import time
+
+        started = time.perf_counter()
+        assert study_loader._map_header(self.LONG["300 000 dashes"]) is None
+        assert time.perf_counter() - started < 2.0
+        data = _csv("D\n10\n10,1\n9,9\n")
+        # the csv module refuses a field over 131 072 characters, so 100 000 dashes end to end
+        cases = dict(self.LONG, **{"300 000 dashes": "Tol " + "-" * 100_000})
+        for label, header in list(cases.items())[:3]:
+            spec = ("characteristic;nominal;" + header + "\nD;10;0,2\n").encode("utf-8")
+            started = time.perf_counter()
+            study = load_study(data, "d.csv", specs_data=spec, specs_filename="s.csv")
+            elapsed = time.perf_counter() - started
+            assert study.ok, (label, study.error)
+            assert elapsed < 2.0, (label, elapsed)
+            assert any("longer than 256 characters" in w for w in study.warnings), label
+            assert (study.specs[0].lsl, study.specs[0].usl) == (None, None), label
