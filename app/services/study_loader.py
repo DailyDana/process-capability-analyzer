@@ -280,7 +280,12 @@ def _check_size(raw: bytes, label: str) -> None:
         )
 
 
-def _open_workbook(raw: bytes, label: str):
+def _open_workbook(raw: bytes, label: str, *, formulas: bool = False):
+    """A workbook opened read-only, after the size checks.
+
+    Cells are read as the values Excel stored; with ``formulas`` as the
+    formulas themselves (only used to find formulas without a stored value).
+    """
     try:
         with zipfile.ZipFile(io.BytesIO(raw)) as archive:
             unzipped = sum(info.file_size for info in archive.infolist())
@@ -292,12 +297,12 @@ def _open_workbook(raw: bytes, label: str):
     if unzipped > MAX_UNZIPPED_BYTES:
         raise ValueError(f"{label} is too large once unpacked; refusing to open it.")
     try:
-        return load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
+        return load_workbook(io.BytesIO(raw), read_only=True, data_only=not formulas)
     except Exception as exc:  # noqa: BLE001 - surfaced as a plain message
         raise ValueError(f"{label} could not be opened as an Excel workbook ({exc}).") from None
 
 
-def _excel_grid(book, sheet: str, label: str) -> _Grid:
+def _excel_grid(book, sheet: str, label: str, *, formulas: bool = False) -> _Grid:
     """Cells of one sheet, row by row, stopping as soon as a size limit is passed.
 
     The size the file declares for the sheet (its ``<dimension>``) is not
@@ -306,6 +311,10 @@ def _excel_grid(book, sheet: str, label: str) -> _Grid:
     towards the cell limit, and each stored row is trimmed of its trailing
     blanks; the padded size (rows times the widest row) is checked again
     before a table is built, see :func:`_frame_from_grid`.
+
+    With ``formulas`` (a workbook opened with ``formulas=True``) a cell is
+    True when it holds a formula (by its cell type, so text that only starts
+    with ``=`` is not one) and None otherwise.
     """
     rows: list[list[Any]] = []
     numbers_: list[int] = []
@@ -313,7 +322,9 @@ def _excel_grid(book, sheet: str, label: str) -> _Grid:
     try:
         worksheet = book[sheet]
         worksheet.reset_dimensions()
-        for number, raw_row in enumerate(worksheet.iter_rows(min_row=1, values_only=True), 1):
+        for number, raw_row in enumerate(
+            worksheet.iter_rows(min_row=1, values_only=not formulas), 1
+        ):
             total += len(raw_row)
             if total > MAX_CELLS:
                 raise ValueError(
@@ -322,7 +333,10 @@ def _excel_grid(book, sheet: str, label: str) -> _Grid:
                 )
             if number > MAX_ROWS:
                 raise ValueError(f"{label} has more than {MAX_ROWS} rows.")
-            row = [None if _is_blank(v) else v for v in raw_row]
+            if formulas:
+                row = [True if getattr(c, "data_type", None) == "f" else None for c in raw_row]
+            else:
+                row = [None if _is_blank(v) else v for v in raw_row]
             while row and row[-1] is None:
                 row.pop()
             if len(row) > MAX_COLUMNS:
@@ -334,6 +348,35 @@ def _excel_grid(book, sheet: str, label: str) -> _Grid:
     except Exception as exc:  # noqa: BLE001
         raise ValueError(f"Could not read {label}: {exc}") from None
     return _Grid(rows=rows, numbers=numbers_)
+
+
+class _UnsavedFormula(str):
+    """A cell holding a formula whose result is not stored in the file (decision F4).
+
+    Empty text, so everywhere it reads as a blank cell, as before; only the
+    limit and tolerance cells of the specification table look for it.
+    """
+
+
+def _mark_unsaved_formulas(grid: _Grid, raw: bytes, sheet: str, label: str) -> None:
+    """Mark the blank cells of an Excel grid that hold a formula without a stored value.
+
+    The sheet is read a second time with formulas (only the specification
+    sheet, which is small), through the same size checks and limits as the
+    first read.
+    """
+    book = _open_workbook(raw, label, formulas=True)
+    try:
+        marks = _excel_grid(book, sheet, label, formulas=True)
+    finally:
+        book.close()
+    for i, row in enumerate(marks.rows):
+        if i >= len(grid.rows):
+            break
+        for j, is_formula in enumerate(row):
+            if is_formula and (j >= len(grid.rows[i]) or grid.rows[i][j] is None):
+                grid.rows[i].extend([None] * (j + 1 - len(grid.rows[i])))
+                grid.rows[i][j] = _UnsavedFormula("")
 
 
 def _decode(raw: bytes, label: str) -> str:
@@ -1287,6 +1330,14 @@ def _parse_specs(
             )
 
         def limit(key: str) -> Optional[float]:
+            nonlocal limit_problem
+            if isinstance(cell(row, key), _UnsavedFormula):
+                problems.append(
+                    f"The {key} cell holds a formula whose result is not saved in the file, so "
+                    "the limit is unknown; open the file in Excel, save it and load it again."
+                )
+                limit_problem = True
+                return None
             value, bad = _number(cell(row, key), decimal_comma)
             if bad is not None:
                 if not decimal_comma and _DECIMAL_COMMA.match(bad):
@@ -1295,16 +1346,16 @@ def _parse_specs(
                     problems.append(f"{key} '{bad}' is not a number.")
             return value
 
+        limit_problem = False
         lsl, usl, nominal = limit("lsl"), limit("usl"), limit("nominal")
         tol, tol_plus, tol_minus = limit("tol"), limit("tol_plus"), limit("tol_minus")
-        limit_problem = False
         if header_units:
             before = len(problems)
             converted, unit = _convert_header_units(
                 {"nominal": nominal, "tol": tol, "tol_plus": tol_plus, "tol_minus": tol_minus},
                 unit, header_units, number, problems, limit_notes,
             )
-            limit_problem = len(problems) > before
+            limit_problem = limit_problem or len(problems) > before
             nominal, tol = converted["nominal"], converted["tol"]
             tol_plus, tol_minus = converted["tol_plus"], converted["tol_minus"]
 
@@ -1459,6 +1510,7 @@ def _load_study(
     extension = _extension(filename)
     spec_grid: Optional[_Grid] = None
     spec_label = ""
+    spec_source: Optional[tuple[bytes, str]] = None   # an Excel specification sheet
 
     if extension in _EXCEL_EXTENSIONS:
         _check_size(data, label)
@@ -1492,6 +1544,7 @@ def _load_study(
                     )
                 spec_label = f"sheet '{spec_name}' of {label}"
                 spec_grid = _excel_grid(book, spec_name, spec_label)
+                spec_source = (data, spec_name)
         finally:
             book.close()
     elif extension in _TEXT_EXTENSIONS or extension == ".xls":
@@ -1529,9 +1582,12 @@ def _load_study(
                 spec_grid = _excel_grid(spec_book, chosen, spec_label)
             finally:
                 spec_book.close()
+            spec_source = (specs_data, chosen)
         else:
             spec_grid = _read_grid(specs_data, spec_file, spec_label, sheet=None)
 
+    if spec_source is not None:
+        _mark_unsaved_formulas(spec_grid, spec_source[0], spec_source[1], spec_label)
     try:
         spec_frame, _ = _frame_from_grid(spec_grid, spec_label, convert=False, infer_numbers=False)
     except ValueError as exc:

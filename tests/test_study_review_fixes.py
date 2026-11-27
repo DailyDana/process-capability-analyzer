@@ -256,3 +256,98 @@ class TestConsoleWarningCut:
         last = [l for l in err.splitlines() if l.startswith("warning:")][-1]
         assert "see the report" not in last
         assert "186 more" in last and "6 of them are not in the report either" in last
+
+
+# ---------------------------------------------------------------------------
+# F4: a formula limit without a stored value
+# ---------------------------------------------------------------------------
+def _formula_specs(usl, *, text_cell: bool = False) -> list[list]:
+    return [["characteristic", "lsl", "usl", "n", "unit"], ["A", 9.9, usl, 1, "mm"]]
+
+
+def _formula_data() -> list[list]:
+    rng = np.random.RandomState(9)
+    return [["A"]] + [[float(rng.normal(10.05, 0.01))] for _ in range(30)]
+
+
+def _with_cached_value(blob: bytes, value: str) -> bytes:
+    """Add the stored result Excel would have written to every formula of the workbook."""
+    import re
+    import zipfile
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(blob)) as src, zipfile.ZipFile(out, "w") as dst:
+        for info in src.infolist():
+            content = src.read(info.filename)
+            if info.filename.startswith("xl/worksheets/"):
+                content = re.sub(rb"(<f>[^<]*</f>)(<v>\s*</v>|<v/>)?", rb"\1<v>" + value.encode()
+                                 + rb"</v>", content)
+            dst.writestr(info, content)
+    return out.getvalue()
+
+
+class TestUnsavedFormula:
+    def _check_failed(self, si):
+        assert si.ok, si.error
+        spec = si.specs[0]
+        assert spec.error and "formula" in spec.error and "save" in spec.error
+        assert "=10" not in spec.error   # the formula itself is not echoed
+        result = run_study(si.frame, si.specs).results[0]
+        assert result.status is StudyStatus.FAILED
+        assert any("formula" in w for w in si.warnings[:1])   # ranked with the limit problems
+
+    def test_specs_sheet_of_the_data_workbook(self):
+        blob = _xlsx({"Data": _formula_data(), "Specs": _formula_specs("=10+0.1")})
+        self._check_failed(load_study(blob, "f.xlsx"))
+
+    def test_separate_specs_workbook(self):
+        data = _xlsx({"Data": _formula_data()})
+        specs = _xlsx({"Specs": _formula_specs("=10+0.1")})
+        self._check_failed(load_study(data, "d.xlsx", specs_data=specs, specs_filename="s.xlsx"))
+
+    def test_formula_with_a_stored_value_is_read(self):
+        blob = _with_cached_value(
+            _xlsx({"Data": _formula_data(), "Specs": _formula_specs("=10+0.1")}), "10.1")
+        si = load_study(blob, "f.xlsx")
+        assert si.specs[0].error is None and si.specs[0].usl == pytest.approx(10.1)
+
+    def test_text_that_starts_with_an_equals_sign_is_not_a_formula(self):
+        book = Workbook()
+        book.remove(book.active)
+        data = book.create_sheet("Data")
+        for row in _formula_data():
+            data.append(row)
+        specs = book.create_sheet("Specs")
+        for row in _formula_specs(10.1):
+            specs.append(row)
+        specs["F1"] = "note"
+        specs["F2"] = "=see drawing"
+        specs["F2"].data_type = "s"
+        buffer = io.BytesIO()
+        book.save(buffer)
+        si = load_study(buffer.getvalue(), "t.xlsx")
+        assert si.specs[0].error is None and si.specs[0].usl == 10.1
+
+    def test_the_second_read_goes_through_the_same_limits(self, monkeypatch):
+        """The formula read of the Specs sheet uses the guarded reader (zip size, cells, rows,
+        columns), and only the Specs sheet is read again."""
+        from app.services import study_loader
+        blob = _xlsx({"Data": _formula_data(), "Specs": _formula_specs("=10+0.1")})
+        calls, opened = [], []
+        grid, open_book = study_loader._excel_grid, study_loader._open_workbook
+
+        def counting_grid(book, sheet, label, **kwargs):
+            calls.append(sheet)
+            return grid(book, sheet, label, **kwargs)
+
+        def counting_open(raw, label, **kwargs):
+            opened.append(kwargs)
+            return open_book(raw, label, **kwargs)
+
+        monkeypatch.setattr(study_loader, "_excel_grid", counting_grid)
+        monkeypatch.setattr(study_loader, "_open_workbook", counting_open)
+        load_study(blob, "f.xlsx")
+        assert calls == ["Data", "Specs", "Specs"]
+        assert opened == [{}, {"formulas": True}]
+        monkeypatch.setattr(study_loader, "MAX_COLUMNS", 4)   # the Specs sheet has 5 columns
+        si = load_study(blob, "f.xlsx")
+        assert not si.ok and "more than 4 columns" in si.error
