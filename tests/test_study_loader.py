@@ -190,6 +190,16 @@ class TestExcel:
         study = load_study(_xlsx({"Data": _data_rows(), "Specs": SPEC_ROWS}), "z.xlsx")
         assert not study.ok and "too large" in study.error
 
+    def test_size_message_never_says_0_mb(self, monkeypatch):
+        # Below 1 MB the size is in KB with one decimal (a small limit used to read "0 MB").
+        monkeypatch.setattr(study_loader, "MAX_FILE_BYTES", 10_000)
+        study = load_study(b"x" * 12_019, "big.csv", specs_data=b"characteristic\nA\n",
+                           specs_filename="s.csv")
+        assert not study.ok and "0 MB" not in study.error
+        assert "(11.7 KB); the limit is 9.8 KB" in study.error
+        monkeypatch.setattr(study_loader, "MAX_FILE_BYTES", 50 * 1024 * 1024)
+        assert study_loader._size_text(int(50.5 * 1024 * 1024)) == "50.5 MB"
+
     def test_read_table_first_sheet_and_named_sheet(self):
         blob = _xlsx({"A": [["x"], [1], [2]], "B": [["y"], [3]]})
         assert list(read_table(blob, "f.xlsx").columns) == ["x"]
