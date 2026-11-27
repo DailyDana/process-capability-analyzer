@@ -11,6 +11,24 @@ readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 authors = [{ name = "İsmail Bilgehan Kazancı" }]
+# Core: what the analysis, the reports and the command line need. The lower
+# bounds are the ones in requirements.txt (a test checks it). Streamlit is only
+# needed for the web interface: install with the "ui" extra.
+dependencies = [
+    "numpy>=1.26",
+    "scipy>=1.11",
+    "pandas>=2.0",
+    "openpyxl>=3.1",
+    "matplotlib>=3.8",
+    "reportlab>=4.0",
+]
+
+[project.optional-dependencies]
+ui = ["streamlit>=1.62,<2"]
+dev = ["pytest>=8.0", "pypdf>=4.0"]
+
+[project.scripts]
+spc-analyzer = "app.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
