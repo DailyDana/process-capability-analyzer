@@ -20,9 +20,12 @@ Report structure (per the M7 specification):
 
 from __future__ import annotations
 
+import dataclasses
 import io
+import unicodedata
 from datetime import datetime, timezone
 from typing import Optional, Sequence
+from xml.sax.saxutils import escape as _xml_escape
 
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_LEFT
@@ -30,6 +33,7 @@ from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.lib.utils import ImageReader
+from reportlab.pdfbase.pdfmetrics import stringWidth
 from reportlab.platypus import (
     HRFlowable,
     Image,
@@ -45,10 +49,120 @@ from app.charts import render as chart_render
 from app.charts.model import ChartPairModel
 from app.explain.derivations import Derivation, ascii_rows
 from app.reporting.bundle import AnalysisBundle
+from app.reporting.fonts import FONT_BOLD, FONT_REGULAR, register_fonts
 
-__all__ = ["build_pdf_bytes", "write_pdf", "NA"]
+__all__ = [
+    "build_pdf_bytes",
+    "characteristic_story",
+    "write_pdf",
+    "NA",
+    "PARAGRAPH_TEXT_LIMIT",
+    "HEADING_TEXT_LIMIT",
+    "CELL_TEXT_LIMIT",
+    "CHART_LABEL_LIMIT",
+    "clean_text",
+    "clip_text",
+    "para_text",
+    "cell_text",
+    "fit_width",
+]
 
 NA = "n/a"
+
+# ---------------------------------------------------------------------------
+# Untrusted text
+# ---------------------------------------------------------------------------
+# Names, units, file names, notes and messages can come from the customer's
+# file. ReportLab's Paragraph reads its own markup (<b>, <font>, <a href>,
+# <img src>, <para>, entities), so such text is cleaned, clipped and escaped
+# before it reaches a Paragraph; plain table cells (drawn verbatim) are cleaned
+# and clipped but not escaped. Ordinary text passes through unchanged.
+
+#: Longest untrusted text in a body paragraph (a paragraph may run over pages).
+PARAGRAPH_TEXT_LIMIT = 4000
+#: Longest untrusted text in a heading.
+HEADING_TEXT_LIMIT = 200
+#: Longest untrusted text in a Paragraph inside a table cell. A table row cannot
+#: be split over pages; 500 characters of the widest glyph in the narrowest
+#: wrapped column of these reports stay well under one page.
+CELL_TEXT_LIMIT = 500
+#: Longest text handed to matplotlib for a chart title or axis label.
+CHART_LABEL_LIMIT = 80
+
+_LINE_BREAK = " ↵ "
+_TAB = " ⇥ "
+_LINE_BREAKS = ("\r\n", "\r", "\n", "\u0085", " ", " ", "\x0b", "\x0c")
+#: Bidirectional controls: shown as code points so they cannot reorder the text.
+_BIDI_CONTROLS = frozenset(
+    "؜‎‏‪‫‬‭‮⁦⁧⁨⁩"
+)
+
+
+def clean_text(value: object) -> str:
+    """``str(value)`` made safe to draw: identity for ordinary text.
+
+    Line breaks become `` ↵ ``, tabs `` ⇥ ``; other control characters and
+    bidirectional controls (e.g. U+202E) become a visible ``[U+XXXX]``; an
+    unpaired surrogate becomes U+FFFD.
+    """
+    text = "" if value is None else str(value)
+    if text.isprintable() and not any(ch in _BIDI_CONTROLS for ch in text):
+        return text  # fast path: nothing to change
+    for br in _LINE_BREAKS:
+        text = text.replace(br, _LINE_BREAK)
+    text = text.replace("\t", _TAB)
+    out = []
+    for ch in text:
+        cp = ord(ch)
+        if 0xD800 <= cp <= 0xDFFF:
+            out.append("�")
+        elif ch in _BIDI_CONTROLS or unicodedata.category(ch) == "Cc":
+            out.append(f"[U+{cp:04X}]")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def clip_text(text: str, limit: int) -> str:
+    """``text`` cut to ``limit`` characters, with a visible mark when it was cut."""
+    if len(text) <= limit:
+        return text
+    return f"{text[:limit]} … [truncated, {len(text) - limit:,} more characters]"
+
+
+def para_text(value: object, limit: int = PARAGRAPH_TEXT_LIMIT) -> str:
+    """Untrusted text for a Paragraph: cleaned, clipped, then XML-escaped."""
+    return _xml_escape(clip_text(clean_text(value), limit))
+
+
+def cell_text(value: object, limit: int = CELL_TEXT_LIMIT) -> str:
+    """Untrusted text for a plain table cell: cleaned and clipped, not escaped."""
+    return clip_text(clean_text(value), limit)
+
+
+def fit_width(text: str, width: float, font: str = FONT_REGULAR, size: float = 8) -> str:
+    """Plain (non-wrapping) text cut with ``…`` so that it fits ``width`` points.
+
+    Needs the font registered (:func:`register_fonts`). Identity when it fits.
+    """
+    text = clip_text(clean_text(text), CELL_TEXT_LIMIT)
+    if stringWidth(text, font, size) <= width:
+        return text
+    ell = "…"
+    lo, hi = 0, len(text)
+    while lo < hi:  # longest prefix that fits together with the ellipsis
+        mid = (lo + hi + 1) // 2
+        if stringWidth(text[:mid] + ell, font, size) <= width:
+            lo = mid
+        else:
+            hi = mid - 1
+    return text[:lo] + ell
+
+
+def _chart_label(text: str) -> str:
+    """Chart title/axis label for matplotlib: cleaned, clipped, ``$`` not read as math."""
+    return cell_text(text, CHART_LABEL_LIMIT).replace("$", r"\$")
+
 
 # ---------------------------------------------------------------------------
 # Styling
@@ -57,6 +171,9 @@ _BRAND = colors.HexColor("#1F3B6F")
 _LIMIT_RED = colors.HexColor("#B00020")
 _OK_GREEN = colors.HexColor("#2C7A2C")
 
+# The Helvetica objects below are imported by the MSA reports (msa_pdf.py,
+# nonnormal_report.py) and stay as they are. This module's own sections use
+# the DejaVu (Unicode) objects defined after them.
 _styles = getSampleStyleSheet()
 _H1 = ParagraphStyle("H1x", parent=_styles["Heading1"], textColor=_BRAND, spaceBefore=14)
 _H2 = ParagraphStyle("H2x", parent=_styles["Heading2"], textColor=_BRAND, spaceBefore=10)
@@ -79,6 +196,24 @@ _TABLE_STYLE = TableStyle([
     ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
 ])
 
+# Unicode (DejaVu Sans) styles for the capability and study reports. Building
+# a report calls register_fonts() before any of them is used.
+_U_TITLE = ParagraphStyle("UTitle", parent=_styles["Title"], fontName=FONT_BOLD, textColor=_BRAND)
+_U_SUB = ParagraphStyle("USub", parent=_styles["Heading2"], fontName=FONT_BOLD,
+                        textColor=colors.HexColor("#444444"))
+_U_H1 = ParagraphStyle("UH1", parent=_H1, fontName=FONT_BOLD)
+_U_H2 = ParagraphStyle("UH2", parent=_H2, fontName=FONT_BOLD)
+_U_BODY = ParagraphStyle("UBody", parent=_BODY, fontName=FONT_REGULAR)
+_U_SMALL = ParagraphStyle("USmall", parent=_SMALL, fontName=FONT_REGULAR)
+_U_CELL = ParagraphStyle("UCell", parent=_CELL, fontName=FONT_REGULAR)
+
+#: Table style with the font named for every cell (body regular, header bold).
+_U_TABLE_STYLE = TableStyle(
+    [("FONTNAME", (0, 0), (-1, -1), FONT_REGULAR)]
+    + [cmd for cmd in _TABLE_STYLE.getCommands() if cmd[0] != "FONTNAME"]
+    + [("FONTNAME", (0, 0), (-1, 0), FONT_BOLD)]
+)
+
 
 def _num(x: Optional[float], decimals: int = 4) -> str:
     """Display formatting; sentinels readable; missing -> NA. Display-only."""
@@ -97,14 +232,20 @@ def _num(x: Optional[float], decimals: int = 4) -> str:
     return f"{fx:,.{decimals}f}"
 
 
-def _p(text: str, style: ParagraphStyle = _BODY) -> Paragraph:
+def _p(text: str, style: ParagraphStyle = _U_BODY) -> Paragraph:
+    """A Paragraph of trusted markup; untrusted parts must go through :func:`para_text`."""
     return Paragraph(text, style)
 
 
 def _kv_table(rows: list[tuple[str, object]], col_widths=(55 * mm, 105 * mm)) -> Table:
-    data = [["Field", "Value"]] + [[str(k), _p(str(v), _CELL)] for k, v in rows]
+    """Field/value table. Both columns wrap; labels and values are treated as untrusted
+    (a label can carry the measurement unit)."""
+    data = [["Field", "Value"]] + [
+        [_p(para_text(k, CELL_TEXT_LIMIT), _U_CELL), _p(para_text(v, CELL_TEXT_LIMIT), _U_CELL)]
+        for k, v in rows
+    ]
     t = Table(data, colWidths=list(col_widths), repeatRows=1)
-    t.setStyle(_TABLE_STYLE)
+    t.setStyle(_U_TABLE_STYLE)
     return t
 
 
@@ -132,13 +273,11 @@ def _cover(story: list, bundle: AnalysisBundle) -> None:
     interp = bundle.interpretation
 
     story.append(Spacer(1, 8 * mm))
-    story.append(_p("SPC / Process Capability Analysis Report",
-                    ParagraphStyle("Title2", parent=_styles["Title"], textColor=_BRAND)))
+    story.append(_p("SPC / Process Capability Analysis Report", _U_TITLE))
     subtitle_bits = [b for b in (meta.characteristic, meta.part_id) if b]
     if subtitle_bits:
-        story.append(_p(" — ".join(subtitle_bits),
-                        ParagraphStyle("Sub", parent=_styles["Heading2"],
-                                       textColor=colors.HexColor("#444444"))))
+        story.append(_p(" — ".join(para_text(b, HEADING_TEXT_LIMIT) for b in subtitle_bits),
+                        _U_SUB))
     story.append(Spacer(1, 4 * mm))
     story.append(HRFlowable(width="100%", color=_BRAND, thickness=1.2))
     story.append(Spacer(1, 4 * mm))
@@ -159,9 +298,9 @@ def _cover(story: list, bundle: AnalysisBundle) -> None:
     story.append(_kv_table(rows))
     story.append(Spacer(1, 5 * mm))
 
-    story.append(_p("<b>Executive summary</b>", _H2))
+    story.append(_p("<b>Executive summary</b>", _U_H2))
     # Headline comes verbatim from the deterministic M5 engine.
-    story.append(_p(interp.headline, _BODY))
+    story.append(_p(para_text(interp.headline), _U_BODY))
     if cap.stability is not None and not cap.stability.is_stable:
         story.append(Spacer(1, 2 * mm))
         story.append(_p(
@@ -169,17 +308,17 @@ def _cover(story: list, bundle: AnalysisBundle) -> None:
             "of statistical control. Capability and performance indices in this "
             "report are reported unchanged but must not be interpreted as "
             "reliable evidence of future process performance until the special "
-            "causes are removed.</font>", _BODY))
+            "causes are removed.</font>", _U_BODY))
     story.append(Spacer(1, 2 * mm))
     story.append(_p(
         f"Overall interpretation severity: "
-        f"<b>{interp.max_severity.value.upper()}</b>. Full statistical "
+        f"<b>{para_text(interp.max_severity.value.upper())}</b>. Full statistical "
         "conclusions and engineering recommendations appear in sections 5-6.",
-        _SMALL))
+        _U_SMALL))
 
 
 def _methodology(story: list, bundle: AnalysisBundle) -> None:
-    story.append(_p("1. Data &amp; Methodology", _H1))
+    story.append(_p("1. Data &amp; Methodology", _U_H1))
     cap = bundle.capability
     spec = cap.spec
 
@@ -202,16 +341,16 @@ def _methodology(story: list, bundle: AnalysisBundle) -> None:
 
     if bundle.methodology is not None and bundle.methodology.exclusion_notes:
         story.append(Spacer(1, 3 * mm))
-        story.append(_p("<b>Excluded observations</b>", _H2))
+        story.append(_p("<b>Excluded observations</b>", _U_H2))
         for note in bundle.methodology.exclusion_notes:
-            story.append(_p(f"• {note}", _SMALL))
+            story.append(_p(f"• {para_text(note)}", _U_SMALL))
 
 
 def _descriptive(story: list, bundle: AnalysisBundle) -> None:
-    story.append(_p("2. Descriptive Statistics", _H1))
+    story.append(_p("2. Descriptive Statistics", _U_H1))
     d = bundle.descriptive
     if d is None:
-        story.append(_p("Descriptive statistics were not provided.", _BODY))
+        story.append(_p("Descriptive statistics were not provided.", _U_BODY))
         return
     unit = bundle.meta.unit or ""
     u = f" {unit}" if unit else ""
@@ -229,31 +368,31 @@ def _descriptive(story: list, bundle: AnalysisBundle) -> None:
     story.append(Spacer(1, 2 * mm))
     story.append(_p(
         "Sample statistics with Bessel's correction (ddof = 1). Values are "
-        "rounded for display; all calculations retain full precision.", _SMALL))
+        "rounded for display; all calculations retain full precision.", _U_SMALL))
 
 
 def _spc(story: list, bundle: AnalysisBundle,
          chart_models: Optional[ChartPairModel]) -> None:
-    story.append(_p("3. SPC Analysis", _H1))
+    story.append(_p("3. SPC Analysis", _U_H1))
     cap = bundle.capability
 
     if cap.stability is None:
         story.append(_p(
-            "Process stability was not assessed for this analysis.", _BODY))
+            "Process stability was not assessed for this analysis.", _U_BODY))
     elif cap.stability.is_stable:
         story.append(_p(
             "<font color='#2C7A2C'><b>Process is statistically STABLE</b> — no "
-            "control-rule violations detected.</font>", _BODY))
+            "control-rule violations detected.</font>", _U_BODY))
     else:
         story.append(_p(
             f"<font color='#B00020'><b>Process is statistically UNSTABLE</b> — "
             f"{cap.stability.n_violations} violation(s); rules triggered: "
-            f"{', '.join(cap.stability.triggered_rule_ids)}.</font>", _BODY))
+            f"{para_text(', '.join(cap.stability.triggered_rule_ids))}.</font>", _U_BODY))
 
     if chart_models is not None:
         for model in (chart_models.location, chart_models.dispersion):
             story.append(Spacer(1, 3 * mm))
-            story.append(_p(f"<b>{model.title}</b>", _H2))
+            story.append(_p(f"<b>{para_text(model.title, HEADING_TEXT_LIMIT)}</b>", _U_H2))
             rows = [
                 ("Center line (CL)", _num(model.center_line)),
                 ("Upper control limit (UCL)", _num(model.ucl)),
@@ -264,7 +403,10 @@ def _spc(story: list, bundle: AnalysisBundle,
             ]
             story.append(_kv_table(rows))
             story.append(Spacer(1, 2 * mm))
-            fig = chart_render.render_chart(model)
+            # The axis label carries the unit: give matplotlib a safe copy.
+            fig = chart_render.render_chart(dataclasses.replace(
+                model, title=_chart_label(model.title), x_label=_chart_label(model.x_label),
+                y_label=_chart_label(model.y_label)))
             try:
                 story.append(_chart_image(fig))
             finally:
@@ -272,49 +414,49 @@ def _spc(story: list, bundle: AnalysisBundle,
                 plt.close(fig)
 
     story.append(Spacer(1, 3 * mm))
-    story.append(_p("<b>Rule violations</b>", _H2))
+    story.append(_p("<b>Rule violations</b>", _U_H2))
     if not bundle.violations:
-        story.append(_p("No SPC rule violations detected.", _BODY))
+        story.append(_p("No SPC rule violations detected.", _U_BODY))
     else:
         header = ["Rule ID", "Rule name", "Rule set", "Direction",
                   "Affected obs.", "Explanation"]
         data: list[list] = [header]
         for v in bundle.violations:
             data.append([
-                v.rule_id,
-                _p(v.rule_name, _CELL),
-                v.rule_set.value,
-                v.direction.value,
-                _p(", ".join(str(i) for i in v.indices), _CELL),
-                _p(v.explanation, _CELL),
+                cell_text(v.rule_id),
+                _p(para_text(v.rule_name, CELL_TEXT_LIMIT), _U_CELL),
+                cell_text(v.rule_set.value),
+                cell_text(v.direction.value),
+                _p(para_text(", ".join(str(i) for i in v.indices), CELL_TEXT_LIMIT), _U_CELL),
+                _p(para_text(v.explanation, CELL_TEXT_LIMIT), _U_CELL),
             ])
         t = Table(data,
                   colWidths=[14 * mm, 34 * mm, 20 * mm, 16 * mm, 24 * mm, 62 * mm],
                   repeatRows=1)
-        t.setStyle(_TABLE_STYLE)
+        t.setStyle(_U_TABLE_STYLE)
         story.append(t)
 
 
 def _capability(story: list, bundle: AnalysisBundle) -> None:
-    story.append(_p("4. Capability &amp; Performance", _H1))
+    story.append(_p("4. Capability &amp; Performance", _U_H1))
     cap = bundle.capability
 
     if cap.stability is not None and not cap.stability.is_stable:
         story.append(_p(
             "<font color='#B00020'><b>Important:</b> the process is unstable; "
             "the indices below do not constitute trustworthy evidence of future "
-            "performance (see section 3).</font>", _BODY))
+            "performance (see section 3).</font>", _U_BODY))
         story.append(Spacer(1, 2 * mm))
 
-    story.append(_p("<b>Within-subgroup capability (short-term)</b>", _H2))
+    story.append(_p("<b>Within-subgroup capability (short-term)</b>", _U_H2))
     story.append(_p(
         "Estimated from within-subgroup variation only — the process's inherent "
         "capability if it held still. Question answered: <i>can the stable "
-        "process meet the specification?</i>", _SMALL))
+        "process meet the specification?</i>", _U_SMALL))
     if cap.capability is None:
         story.append(_p(
             "No within-subgroup sigma was available for this data regime; "
-            "Cp/Cpk are not reported.", _BODY))
+            "Cp/Cpk are not reported.", _U_BODY))
     else:
         c = cap.capability
         rows = [
@@ -332,11 +474,11 @@ def _capability(story: list, bundle: AnalysisBundle) -> None:
         story.append(_kv_table(rows))
 
     story.append(Spacer(1, 3 * mm))
-    story.append(_p("<b>Overall process performance (long-term)</b>", _H2))
+    story.append(_p("<b>Overall process performance (long-term)</b>", _U_H2))
     story.append(_p(
         "Estimated from the total variation of all observations, including "
         "drift and shifts between subgroups. Question answered: <i>how did the "
-        "process actually perform over the whole study?</i>", _SMALL))
+        "process actually perform over the whole study?</i>", _U_SMALL))
     p = cap.performance
     rows = [
         ("sigma (overall)", _num(cap.sigma_overall, 6)),
@@ -352,18 +494,18 @@ def _capability(story: list, bundle: AnalysisBundle) -> None:
     if cap.cpk_ci is not None:
         ci = cap.cpk_ci
         story.append(Spacer(1, 3 * mm))
-        story.append(_p("<b>Cpk confidence interval</b>", _H2))
+        story.append(_p("<b>Cpk confidence interval</b>", _U_H2))
         story.append(_p(
             f"Approximate {ci.confidence * 100:.0f}% interval: "
             f"[{_num(ci.lower, 3)}, {_num(ci.upper, 3)}] "
             "(Bissell 1990 / Montgomery large-sample normal approximation — "
-            "<b>not an exact interval</b>).", _BODY))
+            "<b>not an exact interval</b>).", _U_BODY))
         for cav in ci.caveats:
-            story.append(_p(f"• {cav}", _SMALL))
+            story.append(_p(f"• {para_text(cav)}", _U_SMALL))
 
     if cap.warnings:
         story.append(Spacer(1, 3 * mm))
-        story.append(_p("<b>Reliability warnings</b>", _H2))
+        story.append(_p("<b>Reliability warnings</b>", _U_H2))
         sev_hex = {
             "critical": "#B00020",
             "warning": "#B45F04",
@@ -374,8 +516,9 @@ def _capability(story: list, bundle: AnalysisBundle) -> None:
             hex_color = sev_hex.get(w.severity.value, "#000000")
             story.append(_p(
                 f"<font color='{hex_color}'>"
-                f"[{w.severity.value.upper()}] <b>{w.code}</b></font> — {w.message}",
-                _SMALL))
+                f"[{para_text(w.severity.value.upper())}] <b>{para_text(w.code)}</b></font>"
+                f" — {para_text(w.message)}",
+                _U_SMALL))
 
     if cap.normality is not None:
         story.append(Spacer(1, 2 * mm))
@@ -385,57 +528,58 @@ def _capability(story: list, bundle: AnalysisBundle) -> None:
             f"<b>Normality:</b> {verdict}"
             + (f" (Shapiro-Wilk p = {_num(cap.normality.shapiro_p, 4)})"
                if cap.normality.shapiro_p is not None else "")
-            + (f". {cap.normality.note}" if cap.normality.note else ""),
-            _SMALL))
+            + (f". {para_text(cap.normality.note)}" if cap.normality.note else ""),
+            _U_SMALL))
 
 
 def _conclusions(story: list, bundle: AnalysisBundle) -> None:
-    story.append(_p("5. Statistical Conclusions", _H1))
+    story.append(_p("5. Statistical Conclusions", _U_H1))
     story.append(_p(
         "Factual statements produced by the deterministic rule-based "
         "interpretation engine. These describe what the numbers say; they "
-        "contain no advice.", _SMALL))
+        "contain no advice.", _U_SMALL))
     story.append(Spacer(1, 2 * mm))
     header = ["Code", "Topic", "Severity", "Conclusion"]
     data: list[list] = [header]
     for c in bundle.interpretation.conclusions:
         data.append([
-            _p(c.code, _CELL),
-            c.topic.value,
-            c.severity.value,
-            _p(c.text, _CELL),
+            _p(para_text(c.code, CELL_TEXT_LIMIT), _U_CELL),
+            cell_text(c.topic.value),
+            cell_text(c.severity.value),
+            _p(para_text(c.text, CELL_TEXT_LIMIT), _U_CELL),
         ])
     t = Table(data, colWidths=[30 * mm, 26 * mm, 16 * mm, 98 * mm], repeatRows=1)
-    t.setStyle(_TABLE_STYLE)
+    t.setStyle(_U_TABLE_STYLE)
     story.append(t)
 
 
 def _recommendations(story: list, bundle: AnalysisBundle) -> None:
-    story.append(_p("6. Engineering Recommendations", _H1))
+    story.append(_p("6. Engineering Recommendations", _U_H1))
     story.append(_p(
         "Suggested actions tied to the identified conditions. These are "
         "engineering judgments, <b>not statistical facts</b>; each cites the "
-        "conclusion that triggered it.", _SMALL))
+        "conclusion that triggered it.", _U_SMALL))
     story.append(Spacer(1, 2 * mm))
     if not bundle.interpretation.recommendations:
-        story.append(_p("No specific actions are indicated.", _BODY))
+        story.append(_p("No specific actions are indicated.", _U_BODY))
         return
     header = ["Code", "Trigger", "Severity", "Recommended action"]
     data: list[list] = [header]
     for r in bundle.interpretation.recommendations:
         data.append([
-            _p(r.code, _CELL),
-            _p(r.trigger_code, _CELL),
-            r.severity.value,
-            _p(r.text, _CELL),
+            _p(para_text(r.code, CELL_TEXT_LIMIT), _U_CELL),
+            _p(para_text(r.trigger_code, CELL_TEXT_LIMIT), _U_CELL),
+            cell_text(r.severity.value),
+            _p(para_text(r.text, CELL_TEXT_LIMIT), _U_CELL),
         ])
     t = Table(data, colWidths=[34 * mm, 28 * mm, 16 * mm, 92 * mm], repeatRows=1)
-    t.setStyle(_TABLE_STYLE)
+    t.setStyle(_U_TABLE_STYLE)
     story.append(t)
 
 
-def _appendix(story: list, bundle: AnalysisBundle) -> None:
-    story.append(_p("7. Technical Appendix", _H1))
+def _appendix(story: list, bundle: Optional[AnalysisBundle] = None) -> None:
+    """Conventions section; the same for every characteristic (``bundle`` is not read)."""
+    story.append(_p("7. Technical Appendix", _U_H1))
     story.append(_p(
         "The complete controlled methodology — every formula, constant, "
         "assumption, convention flag, and literature reference used by this "
@@ -443,7 +587,7 @@ def _appendix(story: list, bundle: AnalysisBundle) -> None:
         "<b>docs/FORMULAS.md</b>. That document is the single authoritative "
         "source; this appendix summarizes the conventions relevant to reading "
         "this report and deliberately does not duplicate the formula "
-        "derivations.", _BODY))
+        "derivations.", _U_BODY))
     story.append(Spacer(1, 2 * mm))
     bullets = [
         "<b>Cp/Cpk vs Pp/Ppk:</b> Cp/Cpk use within-subgroup (short-term) sigma "
@@ -469,7 +613,7 @@ def _appendix(story: list, bundle: AnalysisBundle) -> None:
         "gauge-resolution warning; they are never silently dropped.",
     ]
     for b in bullets:
-        story.append(_p(f"• {b}", _SMALL))
+        story.append(_p(f"• {b}", _U_SMALL))
         story.append(Spacer(1, 1 * mm))
     story.append(Spacer(1, 3 * mm))
     story.append(_p(
@@ -478,7 +622,7 @@ def _appendix(story: list, bundle: AnalysisBundle) -> None:
         "2nd ed. (2005); NIST/SEMATECH <i>e-Handbook of Statistical Methods</i> "
         "§6; David &amp; Nagaraja, <i>Order Statistics</i>, 3rd ed. (Wiley, "
         "2003); Bissell, \"How reliable is your capability index?\", "
-        "<i>Applied Statistics</i> 39(3), 1990.", _SMALL))
+        "<i>Applied Statistics</i> 39(3), 1990.", _U_SMALL))
 
 
 # ---------------------------------------------------------------------------
@@ -486,16 +630,56 @@ def _appendix(story: list, bundle: AnalysisBundle) -> None:
 # ---------------------------------------------------------------------------
 def _calculations(story: list, derivations: Sequence[Derivation]) -> None:
     """Appendix: every reported index as formula -> numbers -> value."""
-    story.append(_p("8. Calculations", _H1))
+    story.append(_p("8. Calculations", _U_H1))
     story.append(_p(
         "Each reported index, with its formula, the inputs filled in and the source. "
-        "Numbers are shown to 6 significant digits; the results are computed at full precision.", _BODY))
+        "Numbers are shown to 6 significant digits; the results are computed at full precision.", _U_BODY))
     data: list[list[object]] = [["Quantity", "Formula", "With the numbers", "Value", "Source"]]
-    data += [[row[0], _p(row[1], _CELL), _p(row[2], _CELL), row[3], _p(row[4], _CELL)]
+    data += [[cell_text(row[0]), _p(para_text(row[1], CELL_TEXT_LIMIT), _U_CELL),
+              _p(para_text(row[2], CELL_TEXT_LIMIT), _U_CELL), cell_text(row[3]),
+              _p(para_text(row[4], CELL_TEXT_LIMIT), _U_CELL)]
              for row in ascii_rows(list(derivations))]
     t = Table(data, colWidths=[w * mm for w in (27, 45, 55, 19, 28)], repeatRows=1)
-    t.setStyle(_TABLE_STYLE)
+    t.setStyle(_U_TABLE_STYLE)
     story.append(t)
+
+
+def characteristic_story(
+    bundle: AnalysisBundle,
+    chart_models: Optional[ChartPairModel] = None,
+    *,
+    derivations: Sequence[Derivation] = (),
+    include_appendix: bool = True,
+) -> list:
+    """The flowables of one characteristic's sections, without the cover.
+
+    Sections 1-6 (methodology, descriptive statistics, SPC, capability,
+    conclusions, recommendations), then 7 (technical appendix) unless
+    ``include_appendix`` is False, then 8 (calculations) when ``derivations``
+    are given. :func:`build_pdf_bytes` puts this after its cover; the study
+    report uses it once per characteristic and prints the appendix once.
+    Matplotlib figures are closed as soon as they are embedded.
+    """
+    register_fonts()
+    story: list = []
+    _methodology(story, bundle)
+    story.append(Spacer(1, 4 * mm))
+    _descriptive(story, bundle)
+    story.append(PageBreak())
+    _spc(story, bundle, chart_models)
+    story.append(PageBreak())
+    _capability(story, bundle)
+    story.append(PageBreak())
+    _conclusions(story, bundle)
+    story.append(Spacer(1, 5 * mm))
+    _recommendations(story, bundle)
+    if include_appendix:
+        story.append(PageBreak())
+        _appendix(story, bundle)
+    if derivations:
+        story.append(PageBreak())
+        _calculations(story, derivations)
+    return story
 
 
 def build_pdf_bytes(
@@ -511,6 +695,7 @@ def build_pdf_bytes(
     charts are rendered via the existing M4 renderer and embedded. When absent
     the SPC section still reports limits/violations from the bundle.
     """
+    register_fonts()
     buf = io.BytesIO()
     doc = SimpleDocTemplate(
         buf,
@@ -519,28 +704,14 @@ def build_pdf_bytes(
         rightMargin=18 * mm,
         topMargin=16 * mm,
         bottomMargin=16 * mm,
-        title=title,
+        title=cell_text(title, HEADING_TEXT_LIMIT),
         author="SPC / Process Capability Analyzer",
+        initialFontName=FONT_REGULAR,  # the canvas' start font; otherwise every page lists Helvetica
     )
     story: list = []
     _cover(story, bundle)
     story.append(PageBreak())
-    _methodology(story, bundle)
-    story.append(Spacer(1, 4 * mm))
-    _descriptive(story, bundle)
-    story.append(PageBreak())
-    _spc(story, bundle, chart_models)
-    story.append(PageBreak())
-    _capability(story, bundle)
-    story.append(PageBreak())
-    _conclusions(story, bundle)
-    story.append(Spacer(1, 5 * mm))
-    _recommendations(story, bundle)
-    story.append(PageBreak())
-    _appendix(story, bundle)
-    if derivations:
-        story.append(PageBreak())
-        _calculations(story, derivations)
+    story.extend(characteristic_story(bundle, chart_models, derivations=derivations))
 
     doc.build(story)
     return buf.getvalue()
