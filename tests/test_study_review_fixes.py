@@ -10,6 +10,7 @@ number format and NFC name matching (F6).
 from __future__ import annotations
 
 import io
+import os
 
 import numpy as np
 import pytest
@@ -564,8 +565,13 @@ class TestCommandLineEdges:
         assert "unexpected" not in err and "[U+0000]" in err
 
     def test_wildcard_in_the_report_path_is_a_plain_error(self, tmp_path, capsys):
+        # Windows refuses '*' in a file name; elsewhere it is an ordinary character.
         code, err = _main(capsys, ["study", _book(tmp_path / "a.xlsx"), "--out", tmp_path / "rapor*.pdf"])
-        assert code == cli.EXIT_USAGE and "unexpected" not in err
+        assert "unexpected" not in err
+        if os.name == "nt":
+            assert code == cli.EXIT_USAGE
+        else:
+            assert code == cli.EXIT_OK and (tmp_path / "rapor*.pdf").exists()
 
     def test_surrogate_in_a_summary_cell_is_replaced(self):
         assert cli.csv_cell("m\ud800m") == "m�m"
