@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 (2026-12-04)
+
+### Changed
+- Exclusion notes in a study report cite the rows of the sheet (`Row 64`,
+  `Rows 62-66`), as the warnings from reading the file do, instead of 0-based
+  data positions; a unit row under the header is counted. Chart points and
+  rule violations still number the chart points. The capability page keeps
+  its 0-based numbering, which matches its data preview.
 
 ### Fixed (study, before the first release)
 - A unit row under the data header no longer shifts every subgroup by one

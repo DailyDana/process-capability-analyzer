@@ -82,9 +82,10 @@ def test_console_script_target_is_importable():
     assert (match.group(1), match.group(2)) == ("app.cli", "main")
 
 
-def test_version_is_unchanged():
-    assert re.search(r'^version\s*=\s*"0\.5\.0"\s*$', _section("project"), re.M)
-    assert app.__version__ == "0.5.0"
+def test_version_matches_pyproject():
+    match = re.search(r'^version\s*=\s*"([^"]+)"\s*$', _section("project"), re.M)
+    assert match, "version missing from [project]"
+    assert app.__version__ == match.group(1)
 
 
 def test_importing_the_cli_does_not_load_streamlit():
