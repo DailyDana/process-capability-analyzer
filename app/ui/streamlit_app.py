@@ -14,11 +14,21 @@ stays the default page so existing links keep working.
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import streamlit as st
 
 _HERE = Path(__file__).resolve().parent
+_ROOT = _HERE.parent.parent
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+# Before any page imports the analysis code: a hosted process keeps modules
+# outside app/ui from an older push unless they are dropped here.
+from app.ui.fresh_modules import drop_stale_app_modules  # noqa: E402
+
+drop_stale_app_modules()
 
 st.set_page_config(
     page_title="SPC / Process Capability Analyzer",

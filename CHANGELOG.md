@@ -9,6 +9,13 @@
   rule violations still number the chart points. The capability page keeps
   its 0-based numbering, which matches its data preview.
 
+### Fixed
+- The hosted demo reloads every `app` module whose source changed since the
+  process imported it (`app/ui/fresh_modules.py`). Streamlit reloads only
+  modules under `app/ui`, so after a push the pages ran against the old
+  analysis modules and every analysis failed with a `TypeError` until the app
+  was rebooted.
+
 ### Fixed (study, before the first release)
 - A unit row under the data header no longer shifts every subgroup by one
   row; it is read as units, with a warning.
