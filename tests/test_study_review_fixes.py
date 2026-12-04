@@ -801,3 +801,46 @@ class TestRowNumberColumnN:
     def test_explicit_subgroup_size_header_is_not_checked(self):
         si = self._specs("Subgroup Size", [1, 2, 3, 4])
         assert [s.subgroup_size for s in si.specs] == [1, 2, 3, 4]
+
+
+# ---------------------------------------------------------------------------
+# Exclusion notes cite the rows of the sheet, not 0-based data positions
+# ---------------------------------------------------------------------------
+class TestExclusionNotesUseSheetRows:
+    """Sheet row 1 is the header; the notes name the row the customer sees in Excel."""
+
+    @staticmethod
+    def _book(*, unit_row: bool, blank_at: int, text_at: int) -> bytes:
+        rows: list[list] = [["Çap"]] + ([["mm"]] if unit_row else [])
+        for i in range(20):
+            if i == blank_at:
+                rows.append([None])
+            elif i == text_at:
+                rows.append(["n/a"])
+            else:
+                rows.append([10.0 + 0.001 * (i % 5)])
+        specs = [["characteristic", "lsl", "usl", "subgroup_size"], ["Çap", 9.9, 10.1, 1]]
+        return _xlsx({"Data": rows, "Specs": specs})
+
+    def _notes(self, raw: bytes) -> tuple[str, ...]:
+        study_input = load_study(raw, "rows.xlsx")
+        study = run_study(study_input.frame, study_input.specs)
+        return study.results[0].bundle.methodology.exclusion_notes
+
+    def test_plain_sheet(self):
+        # data position 3 is sheet row 5 (header row 1, first reading row 2)
+        notes = self._notes(self._book(unit_row=False, blank_at=3, text_at=7))
+        assert notes[0].startswith("Row 5: ") and notes[1].startswith("Row 9: ")
+
+    def test_unit_row_shifts_by_one_more(self):
+        # a unit row under the header takes sheet row 2; readings start at row 3
+        notes = self._notes(self._book(unit_row=True, blank_at=3, text_at=7))
+        assert notes[0].startswith("Row 6: ") and notes[1].startswith("Row 10: ")
+
+    def test_incomplete_subgroup_block_cites_sheet_rows(self):
+        rows: list[list] = [["Çap"]] + [[10.0 + 0.001 * (i % 5)] for i in range(30)]
+        rows[1 + 6] = [None]  # data position 6: the second subgroup of five has a gap
+        specs = [["characteristic", "lsl", "usl", "subgroup_size"], ["Çap", 9.9, 10.1, 5]]
+        notes = self._notes(_xlsx({"Data": rows, "Specs": specs}))
+        blocks = [n for n in notes if "subgroup excluded" in n]
+        assert blocks and blocks[0].startswith("Rows 7-11: "), notes

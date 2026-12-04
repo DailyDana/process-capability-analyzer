@@ -343,9 +343,12 @@ interface. The command-line interface does not import Streamlit.
   standard error.
 - The status is decided on the unrounded index, so a table value shown as
   `1.330` can be below the 1.33 limit.
-- Row numbers in the exclusion notes of a report count the data rows from 0,
-  not the rows of the sheet (the first data row is `Row 0`, sheet row 2);
-  warnings from reading the files use the row numbers of the file.
+- Row numbers in the exclusion notes of a study report are the rows of the
+  sheet (the first data row under the header is `Row 2`), as in the warnings
+  from reading the files. Point numbers in the charts and in the rule
+  violations count the chart points, not the rows of the sheet. The capability
+  page does not know the rows of an uploaded file and numbers its exclusion
+  notes from 0, as in its data preview.
 - A row of units right under the data header (`mm`, `µm`, `HRC`) is read as
   units, not as measurements, with a warning: the subgroups start at the row
   after it, and its unit fills an empty unit in `Specs` (a different unit in

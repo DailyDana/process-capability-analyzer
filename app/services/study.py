@@ -347,6 +347,14 @@ def _column_positions(frame: pd.DataFrame) -> dict[str, list[int]]:
     return positions
 
 
+def _sheet_rows(frame: pd.DataFrame) -> Optional[list[int]]:
+    """Physical sheet row of each data row (study loader), or None if it is not known."""
+    rows = frame.attrs.get("row_numbers")
+    if isinstance(rows, list) and len(rows) == len(frame) and all(isinstance(r, int) for r in rows):
+        return rows
+    return None
+
+
 def _analyse_one(
     frame: pd.DataFrame,
     spec: CharacteristicSpec,
@@ -439,6 +447,7 @@ def _analyse_one(
         rule_set=options.rule_set,
         dropped_subgroups=dropped,
         lang=lang,
+        row_numbers=_sheet_rows(frame),
     )
     return CharacteristicResult(
         spec=spec,

@@ -12,7 +12,7 @@ layers.
 
 from __future__ import annotations
 
-from typing import Sequence
+from typing import Optional, Sequence
 
 from app.data.validation import DetailedCleaning, RowRecord, RowStatus
 from app.i18n import DEFAULT_LANG, check_lang, t
@@ -74,6 +74,7 @@ def bundle_from_outcome(
     rule_set: RuleSet,
     dropped_subgroups: Sequence[tuple[int, int]] = (),
     lang: str = DEFAULT_LANG,
+    row_numbers: Optional[Sequence[int]] = None,
 ) -> AnalysisBundle:
     """The export bundle for one successful analysis with a specification.
 
@@ -88,6 +89,14 @@ def bundle_from_outcome(
 
     ``lang`` is the language of the exclusion notes and of the control-limit
     description (the analysis texts are in ``outcome``'s own language).
+
+    ``row_numbers`` maps each original row position to the row number the
+    customer sees in the source file (study loader: the physical sheet row).
+    The exclusion notes then cite those rows. Without it, or when it does not
+    cover every position, the notes cite the 0-based positions, which is what
+    the capability page shows in its own preview. Chart points and rule
+    violations keep the positions either way: they number chart points, not
+    rows of the file.
 
     Raises ``ValueError`` when the outcome has no capability or interpretation
     (no specification, or a failed analysis), or when ``values`` does not match
@@ -111,9 +120,14 @@ def bundle_from_outcome(
             f"leave {len(indices)} row(s)."
         )
     n_dropped_in_blocks = len(cleaning.used_indices) - len(indices)
-    notes = tuple(t("note.row", lang, row=r.original_index, reason=_row_reason(r, lang))
+    covered = row_numbers is not None and len(row_numbers) >= len(cleaning.records)
+
+    def _row(index: int) -> int:
+        return int(row_numbers[index]) if covered else index  # type: ignore[index]
+
+    notes = tuple(t("note.row", lang, row=_row(r.original_index), reason=_row_reason(r, lang))
                   for r in cleaning.excluded)
-    notes += tuple(dropped_subgroup_note(a, b, lang) for a, b in blocks)
+    notes += tuple(dropped_subgroup_note(_row(a), _row(b), lang) for a, b in blocks)
     return AnalysisBundle.from_evaluations(
         meta=meta,
         capability=outcome.capability,
